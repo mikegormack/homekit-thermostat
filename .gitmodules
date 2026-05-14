@@ -1,0 +1,3 @@
+[submodule "homekit-sdk"]
+	path = homekit-sdk
+	url = git@github.com:mikegormack/homekit-sdk.git
