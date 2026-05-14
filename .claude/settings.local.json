@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git submodule *)",
+      "Bash(git -C D:/working/homekit-thermostat/homekit-sdk remote -v)",
+      "Bash(git -C D:/working/homekit-thermostat/homekit-sdk log --oneline -5)",
+      "Bash(git *)",
+      "Bash(Remove-Item *)",
+      "Read(//c/Users/mike_/.espressif/**)",
+      "Read(//d/Espressif/**)"
+    ]
+  }
+}
