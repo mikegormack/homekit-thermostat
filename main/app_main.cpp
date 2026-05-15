@@ -9,7 +9,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
-#include "driver/i2c.h"
+#include "driver/i2c_master.h"
 #include "driver/spi_master.h"
 #include "esp_timer.h"
 #include "esp_lcd_panel_io.h"
@@ -551,15 +551,21 @@ extern "C" void app_main(void)
 
 #if CONFIG_EXAMPLE_LCD_TOUCH_ENABLED
     ESP_LOGI(TAG, "Initialize I2C bus");
-    i2c_config_t i2c_conf = {};
-    i2c_conf.mode = I2C_MODE_MASTER;
-    i2c_conf.sda_io_num = EXAMPLE_PIN_NUM_TOUCH_SDA;
-    i2c_conf.scl_io_num = EXAMPLE_PIN_NUM_TOUCH_SCL;
-    i2c_conf.sda_pullup_en = GPIO_PULLUP_ENABLE;
-    i2c_conf.scl_pullup_en = GPIO_PULLUP_ENABLE;
-    i2c_conf.master.clk_speed = 400 * 1000;
-    ESP_ERROR_CHECK(i2c_param_config(EXAMPLE_TOUCH_HOST, &i2c_conf));
-    ESP_ERROR_CHECK(i2c_driver_install(EXAMPLE_TOUCH_HOST, i2c_conf.mode, 0, 0, 0));
+    i2c_master_bus_config_t i2c_bus_conf = {
+        .i2c_port = EXAMPLE_TOUCH_HOST,
+        .sda_io_num = EXAMPLE_PIN_NUM_TOUCH_SDA,
+        .scl_io_num = EXAMPLE_PIN_NUM_TOUCH_SCL,
+        .clk_source = I2C_CLK_SRC_DEFAULT,
+        .glitch_ignore_cnt = 7,
+        .intr_priority = 0,
+        .trans_queue_depth = 0,
+        .flags = {
+            .enable_internal_pullup = true,
+            .allow_pd = false,
+        },
+    };
+    i2c_master_bus_handle_t i2c_bus = NULL;
+    ESP_ERROR_CHECK(i2c_new_master_bus(&i2c_bus_conf, &i2c_bus));
 
     esp_lcd_panel_io_handle_t tp_io_handle = NULL;
 #if CONFIG_EXAMPLE_LCD_TOUCH_CONTROLLER_CST816S
@@ -575,10 +581,10 @@ extern "C" void app_main(void)
             .dc_low_on_data = 0,
             .disable_control_phase = 1,
         },
-        .scl_speed_hz = 0,
+        .scl_speed_hz = 400 * 1000,
     };
 #endif
-    ESP_ERROR_CHECK(esp_lcd_new_panel_io_i2c((esp_lcd_i2c_bus_handle_t)EXAMPLE_TOUCH_HOST, &tp_io_config, &tp_io_handle));
+    ESP_ERROR_CHECK(esp_lcd_new_panel_io_i2c_v2(i2c_bus, &tp_io_config, &tp_io_handle));
 
     touch_mux = xSemaphoreCreateBinary();
     assert(touch_mux);

@@ -17,20 +17,11 @@ extern "C" {
 
 
 
-extern  void my_timer2(lv_timer_t * timer);
-
-
-
-// SCREEN: ui_Screen1
+// SCREEN: ui_Screen1 (thermostat homescreen)
 void ui_Screen1_screen_init(void);
 extern lv_obj_t * ui_Screen1;
-void ui_event_background(lv_event_t * e);
-extern lv_obj_t * ui_background;
-extern lv_obj_t * ui_Image12;
-void ui_event_Button4(lv_event_t * e);
-extern lv_obj_t * ui_Button4;
-void ui_event_Button6(lv_event_t * e);
-extern lv_obj_t * ui_Button6;
+
+#include "screens/ui_homescreen.h"
 // SCREEN: ui_working
 void ui_working_screen_init(void);
 extern lv_obj_t * ui_working;
