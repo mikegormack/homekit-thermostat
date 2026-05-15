@@ -1,0 +1,57 @@
+In file included from D:/working/homekit-thermostat/main/app_main.cpp:38:
+D:/working/homekit-thermostat/main/app_main.cpp: In function 'void app_main()':
+D:/working/homekit-thermostat/managed_components/espressif__esp_lcd_sh8601/include/esp_lcd_sh8601.h:111:5: warning: missing initializer for member 'esp_lcd_panel_io_spi_config_t::cs_ena_pretrans' [-Wmissing-field-initializers]
+  111 |     }
+      |     ^
+D:/working/homekit-thermostat/main/app_main.cpp:500:9: note: in expansion of macro 'SH8601_PANEL_IO_QSPI_CONFIG'
+  500 |         SH8601_PANEL_IO_QSPI_CONFIG(EXAMPLE_PIN_NUM_LCD_CS, example_notify_lvgl_flush_ready, &disp_drv);
+      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+D:/working/homekit-thermostat/managed_components/espressif__esp_lcd_sh8601/include/esp_lcd_sh8601.h:111:5: warning: missing initializer for member 'esp_lcd_panel_io_spi_config_t::cs_ena_posttrans' [-Wmissing-field-initializers]
+  111 |     }
+      |     ^
+D:/working/homekit-thermostat/main/app_main.cpp:500:9: note: in expansion of macro 'SH8601_PANEL_IO_QSPI_CONFIG'
+  500 |         SH8601_PANEL_IO_QSPI_CONFIG(EXAMPLE_PIN_NUM_LCD_CS, example_notify_lvgl_flush_ready, &disp_drv);
+      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+D:/working/homekit-thermostat/managed_components/espressif__esp_lcd_sh8601/include/esp_lcd_sh8601.h:111:5: warning: missing initializer for member 'esp_lcd_panel_io_spi_config_t::<unnamed struct>::dc_high_on_cmd' [-Wmissing-field-initializers]
+  111 |     }
+      |     ^
+D:/working/homekit-thermostat/main/app_main.cpp:500:9: note: in expansion of macro 'SH8601_PANEL_IO_QSPI_CONFIG'
+  500 |         SH8601_PANEL_IO_QSPI_CONFIG(EXAMPLE_PIN_NUM_LCD_CS, example_notify_lvgl_flush_ready, &disp_drv);
+      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+D:/working/homekit-thermostat/managed_components/espressif__esp_lcd_sh8601/include/esp_lcd_sh8601.h:111:5: warning: missing initializer for member 'esp_lcd_panel_io_spi_config_t::<unnamed struct>::dc_low_on_data' [-Wmissing-field-initializers]
+  111 |     }
+      |     ^
+D:/working/homekit-thermostat/main/app_main.cpp:500:9: note: in expansion of macro 'SH8601_PANEL_IO_QSPI_CONFIG'
+  500 |         SH8601_PANEL_IO_QSPI_CONFIG(EXAMPLE_PIN_NUM_LCD_CS, example_notify_lvgl_flush_ready, &disp_drv);
+      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+D:/working/homekit-thermostat/managed_components/espressif__esp_lcd_sh8601/include/esp_lcd_sh8601.h:111:5: warning: missing initializer for member 'esp_lcd_panel_io_spi_config_t::<unnamed struct>::dc_low_on_param' [-Wmissing-field-initializers]
+  111 |     }
+      |     ^
+D:/working/homekit-thermostat/main/app_main.cpp:500:9: note: in expansion of macro 'SH8601_PANEL_IO_QSPI_CONFIG'
+  500 |         SH8601_PANEL_IO_QSPI_CONFIG(EXAMPLE_PIN_NUM_LCD_CS, example_notify_lvgl_flush_ready, &disp_drv);
+      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+D:/working/homekit-thermostat/managed_components/espressif__esp_lcd_sh8601/include/esp_lcd_sh8601.h:111:5: warning: missing initializer for member 'esp_lcd_panel_io_spi_config_t::<unnamed struct>::octal_mode' [-Wmissing-field-initializers]  111 |     }
+      |     ^
+D:/working/homekit-thermostat/main/app_main.cpp:500:9: note: in expansion of macro 'SH8601_PANEL_IO_QSPI_CONFIG'
+  500 |         SH8601_PANEL_IO_QSPI_CONFIG(EXAMPLE_PIN_NUM_LCD_CS, example_notify_lvgl_flush_ready, &disp_drv);
+      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+D:/working/homekit-thermostat/managed_components/espressif__esp_lcd_sh8601/include/esp_lcd_sh8601.h:111:5: warning: missing initializer for member 'esp_lcd_panel_io_spi_config_t::<unnamed struct>::sio_mode' [-Wmissing-field-initializers]  
+  111 |     }
+      |     ^
+D:/working/homekit-thermostat/main/app_main.cpp:500:9: note: in expansion of macro 'SH8601_PANEL_IO_QSPI_CONFIG'
+  500 |         SH8601_PANEL_IO_QSPI_CONFIG(EXAMPLE_PIN_NUM_LCD_CS, example_notify_lvgl_flush_ready, &disp_drv);
+      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+D:/working/homekit-thermostat/managed_components/espressif__esp_lcd_sh8601/include/esp_lcd_sh8601.h:111:5: warning: missing initializer for member 'esp_lcd_panel_io_spi_config_t::<unnamed struct>::lsb_first' [-Wmissing-field-initializers] 
+  111 |     }
+      |     ^
+D:/working/homekit-thermostat/main/app_main.cpp:500:9: note: in expansion of macro 'SH8601_PANEL_IO_QSPI_CONFIG'
+  500 |         SH8601_PANEL_IO_QSPI_CONFIG(EXAMPLE_PIN_NUM_LCD_CS, example_notify_lvgl_flush_ready, &disp_drv);
+      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+D:/working/homekit-thermostat/managed_components/espressif__esp_lcd_sh8601/include/esp_lcd_sh8601.h:111:5: warning: missing initializer for member 'esp_lcd_panel_io_spi_config_t::<unnamed struct>::cs_high_active' [-Wmissing-field-initializers]
+  111 |     }
+      |     ^
+D:/working/homekit-thermostat/main/app_main.cpp:500:9: note: in expansion of macro 'SH8601_PANEL_IO_QSPI_CONFIG'
+  500 |         SH8601_PANEL_IO_QSPI_CONFIG(EXAMPLE_PIN_NUM_LCD_CS, example_notify_lvgl_flush_ready, &disp_drv);
+      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+D:/working/homekit-thermostat/main/app_main.cpp:538:5: warning: missing initializer for member 'i2c_config_t::<anonymous>' [-Wmissing-field-initializers]
+  538 |     };

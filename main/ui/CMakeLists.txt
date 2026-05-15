@@ -1,6 +1,7 @@
 SET(SOURCES screens/ui_Screen1.c
     screens/ui_working.c
     screens/ui_time.c
+    screens/ui_wifi_prov.c
     ui.c
     components/ui_comp_hook.c
     ui_helpers.c

@@ -1,5 +1,14 @@
 {
-    "idf.currentSetup": "D:/Espressif/frameworks/esp-idf-v5.5.3/",
-    "idf.portWin": "COM19",
-    "idf.flashType": "UART"
+	"idf.currentSetup": "D:/Espressif/frameworks/esp-idf-v5.5.3/",
+	"idf.portWin": "COM19",
+	"idf.flashType": "UART",
+	"editor.formatOnSave": true,
+	"[c]": {
+		"editor.defaultFormatter": "ms-vscode.cpptools"
+	},
+	"[cpp]": {
+		"editor.defaultFormatter": "ms-vscode.cpptools"
+	},
+	"C_Cpp.clang_format_style": "file",
+	"C_Cpp.clang_format_fallbackStyle": "LLVM",
 }

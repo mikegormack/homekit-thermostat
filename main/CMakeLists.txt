@@ -1,12 +1,17 @@
-file(GLOB_RECURSE SOURCES_C *.c)
-file(GLOB_RECURSE SOURCES_CPP *.cpp)
-
 idf_component_register(SRC_DIRS
-                    "." 
+                    "."
                     "ui/components"
                     "ui/images"
                     "ui/screens"
                     "ui"
                     INCLUDE_DIRS
-                    ".")
-
+                    "."
+                    REQUIRES
+                    esp_wifi
+                    esp_event
+                    esp_netif
+                    wifi_provisioning
+                    nvs_flash
+                    lwip
+                    qrcodegen
+                    espressif__esp_lcd_touch_cst816s)
