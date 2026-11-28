@@ -24,6 +24,8 @@
 #include "iot_knob.h"
 #include "iot_button.h"
 
+#include "bme280.h"
+#include "ui/screens/ui_homescreen.h"
 #include <app_wifi_handler.h>
 #include "ui/screens/ui_wifi_prov.h"
 
@@ -100,6 +102,13 @@ typedef enum {
 
 #define BSP_ENCODER_A         (GPIO_NUM_6)
 #define BSP_ENCODER_B         (GPIO_NUM_5)
+
+#define SENSOR_I2C_PORT       (I2C_NUM_1)
+#define SENSOR_PIN_SDA        (GPIO_NUM_40)
+#define SENSOR_PIN_SCL        (GPIO_NUM_39)
+
+static bme280_handle_t bme280 = NULL;
+static esp_lcd_panel_io_handle_t s_lcd_io = NULL;
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 //////////////////// Please update the following configuration according to LVGL ///////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -453,26 +462,43 @@ void button_init(uint32_t button_num)
     ESP_ERROR_CHECK(err);
 }
 
+static void set_backlight_brightness(uint8_t percent)
+{
+    if (!s_lcd_io) return;
+    uint8_t val = (uint8_t)((percent * 0xFF) / 100);
+    esp_lcd_panel_io_tx_param(s_lcd_io, 0x51, &val, 1);
+}
+
+static void sensor_task(void *arg)
+{
+    bme280_data_t data;
+    while (1) {
+        if (bme280_read(bme280, &data) == ESP_OK) {
+            if (example_lvgl_lock(100)) {
+                ui_homescreen_set_current_temp(data.temperature);
+                ui_homescreen_set_humidity(data.humidity);
+                example_lvgl_unlock();
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(5000));
+    }
+}
+
 extern "C" void app_main(void)
 {
     static lv_disp_draw_buf_t disp_buf;
     static lv_disp_drv_t disp_drv;
 
-    if (EXAMPLE_PIN_NUM_BK_LIGHT >= 0) {
-        ESP_LOGI(TAG, "Turn off LCD backlight");
-        gpio_config_t bk_gpio_config = {
-            .pin_bit_mask = 1ULL << EXAMPLE_PIN_NUM_BK_LIGHT,
-            .mode = GPIO_MODE_OUTPUT,
-            .pull_up_en = GPIO_PULLUP_DISABLE,
-            .pull_down_en = GPIO_PULLDOWN_DISABLE,
-            .intr_type = GPIO_INTR_DISABLE,
-        };
-        ESP_ERROR_CHECK(gpio_config(&bk_gpio_config));
-    }
-    #if EXAMPLE_PIN_NUM_BK_LIGHT >= 0
-    ESP_LOGI(TAG, "Turn on LCD backlight");
-    gpio_set_level(EXAMPLE_PIN_NUM_BK_LIGHT, EXAMPLE_LCD_BK_LIGHT_ON_LEVEL);
-    #endif
+    ESP_LOGI(TAG, "Enable display power");
+    gpio_config_t bk_gpio_config = {
+        .pin_bit_mask = 1ULL << EXAMPLE_PIN_NUM_BK_LIGHT,
+        .mode         = GPIO_MODE_OUTPUT,
+        .pull_up_en   = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type    = GPIO_INTR_DISABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&bk_gpio_config));
+    gpio_set_level(EXAMPLE_PIN_NUM_BK_LIGHT, 1);
 
     ESP_LOGI(TAG, "Initialize SPI bus");
 #if CONFIG_EXAMPLE_LCD_CONTROLLER_SH8601
@@ -530,6 +556,7 @@ extern "C" void app_main(void)
     };
 #endif
     ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)EXAMPLE_LCD_HOST, &io_config, &io_handle));
+    s_lcd_io = io_handle;
 
     esp_lcd_panel_handle_t panel_handle = NULL;
     const esp_lcd_panel_dev_config_t panel_config = {
@@ -615,9 +642,30 @@ extern "C" void app_main(void)
 #endif
 #endif // CONFIG_EXAMPLE_LCD_TOUCH_ENABLED
 
-    if (EXAMPLE_PIN_NUM_BK_LIGHT >= 0) {
-        ESP_LOGI(TAG, "HF --Turn on LCD backlight");
-        gpio_set_level(EXAMPLE_PIN_NUM_BK_LIGHT, EXAMPLE_LCD_BK_LIGHT_ON_LEVEL);
+    ESP_LOGI(TAG, "Initialize sensor I2C bus");
+    i2c_master_bus_config_t sensor_bus_conf = {
+        .i2c_port          = SENSOR_I2C_PORT,
+        .sda_io_num        = SENSOR_PIN_SDA,
+        .scl_io_num        = SENSOR_PIN_SCL,
+        .clk_source        = I2C_CLK_SRC_DEFAULT,
+        .glitch_ignore_cnt = 7,
+        .intr_priority     = 0,
+        .trans_queue_depth = 0,
+        .flags = {
+            .enable_internal_pullup = true,
+            .allow_pd = false,
+        },
+    };
+    i2c_master_bus_handle_t sensor_bus = NULL;
+    ESP_ERROR_CHECK(i2c_new_master_bus(&sensor_bus_conf, &sensor_bus));
+
+    ESP_LOGI(TAG, "Initialize BME280");
+    const bme280_config_t bme280_cfg = {
+        .bus      = sensor_bus,
+        .dev_addr = BME280_I2C_ADDR_DEFAULT,
+    };
+    if (bme280_init(&bme280_cfg, &bme280) != ESP_OK) {
+        ESP_LOGE(TAG, "Initialize BME280 failed");
     }
 
     ESP_LOGI(TAG, "Initialize LVGL library");
@@ -696,4 +744,6 @@ extern "C" void app_main(void)
         ui_init();
         example_lvgl_unlock();
     }
+set_backlight_brightness(50);
+    xTaskCreate(sensor_task, "sensor", 3072, NULL, 1, NULL);
 }

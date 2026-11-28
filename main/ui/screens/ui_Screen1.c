@@ -25,6 +25,7 @@
 static lv_obj_t *s_datetime_lbl  = NULL;
 static lv_obj_t *s_wifi_lbl      = NULL;
 static lv_obj_t *s_curr_temp_lbl = NULL;
+static lv_obj_t *s_humidity_lbl  = NULL;
 static lv_obj_t *s_set_temp_lbl  = NULL;
 static lv_obj_t *s_heat_lbl      = NULL;
 static lv_obj_t *s_mode_lbl      = NULL;
@@ -77,6 +78,14 @@ void ui_homescreen_set_current_temp(float temp_c)
     char buf[16];
     snprintf(buf, sizeof(buf), "%.1f\xC2\xB0""C", temp_c);
     lv_label_set_text(s_curr_temp_lbl, buf);
+}
+
+void ui_homescreen_set_humidity(float rh)
+{
+    if (!s_humidity_lbl) return;
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%.0f%% RH", rh);
+    lv_label_set_text(s_humidity_lbl, buf);
 }
 
 void ui_homescreen_set_set_temp(float temp_c)
@@ -159,6 +168,13 @@ void ui_Screen1_screen_init(void)
     lv_obj_set_style_text_font(s_curr_temp_lbl, &lv_font_montserrat_48, 0);
     lv_obj_align(s_curr_temp_lbl, LV_ALIGN_CENTER, 0, -45);
     lv_label_set_text(s_curr_temp_lbl, "--.-\xC2\xB0""C");
+
+    /* Humidity — small, centre between temp and set-point */
+    s_humidity_lbl = lv_label_create(ui_Screen1);
+    lv_obj_set_style_text_color(s_humidity_lbl, lv_color_hex(0x00BFFF), 0);
+    lv_obj_set_style_text_font(s_humidity_lbl, &lv_font_montserrat_16, 0);
+    lv_obj_align(s_humidity_lbl, LV_ALIGN_CENTER, 0, 0);
+    lv_label_set_text(s_humidity_lbl, "--%  RH");
 
     /* Set-point temperature — medium, below centre */
     s_set_temp_lbl = lv_label_create(ui_Screen1);

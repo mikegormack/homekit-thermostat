@@ -14,4 +14,6 @@ idf_component_register(SRC_DIRS
                     nvs_flash
                     lwip
                     qrcodegen
-                    espressif__esp_lcd_touch_cst816s)
+                    espressif__esp_lcd_touch_cst816s
+                    bme280
+                    thermostat)

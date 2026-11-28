@@ -6,61 +6,61 @@
 #include "../ui.h"
 #include "lvgl.h"
 #include <stdio.h>
-// 声明全局变量来存储进度条的值  
-static int bar_value = 0;  
+// 声明全局变量来存储进度条的值
+static int bar_value = 0;
  int selected_index=0;
  extern  char * options[];
  extern  int options2[];
  extern int HF_ui_screen_id;
   int HF_number=15;//最初
-// 定时器回调函数，用于更新进度条的值  
+// 定时器回调函数，用于更新进度条的值
 lv_timer_t * bar_time=NULL;
 
-static void bar_update_cb(lv_timer_t * timer)  
-{  
-  
-    
+static void bar_update_cb(lv_timer_t * timer)
+{
+
+
     if(HF_ui_screen_id==3)
     {
-       
-       
-        
-        // 每次调用时增加进度条的值（可根据需要调整增量）  
+
+
+
+        // 每次调用时增加进度条的值（可根据需要调整增量）
         int i=options2[selected_index];
-        
+
         // bar_value += 5;
         bar_value =bar_value+(100/i);
-    
-        // 若值达到或超过100，则重置为0（对于对称模式，您可能希望设置为某个最大值而非100）  
-        if(bar_value >= 100) {  
+
+        // 若值达到或超过100，则重置为0（对于对称模式，您可能希望设置为某个最大值而非100）
+        if(bar_value >= 100) {
         // lv_timer_pause(bar_time);
-        bar_value = 0;  
+        bar_value = 0;
          HF_ui_screen_id=1;
         _ui_screen_change(&ui_Screen1, LV_SCR_LOAD_ANIM_FADE_ON, 5, 0, &ui_Screen1_screen_init);
-        }  
+        }
         //current_value
-        // 更新进度条显示  
-        
-        lv_bar_set_value(ui_Bar2, bar_value, LV_ANIM_ON); // 启用动画效果  
-        
+        // 更新进度条显示
 
-        
-        char num_str[16]={0}; // 对于32位整数来说，10个字符足够（包括负号和空字符）  
-        
+        lv_bar_set_value(ui_Bar2, bar_value, LV_ANIM_ON); // 启用动画效果
+
+
+
+        //char num_str[16]={0}; // 对于32位整数来说，10个字符足够（包括负号和空字符）
+
         //暂时不用了，不能和进度条反向同步
-        // 使用snprintf将整数转换为字符串  
+        // 使用snprintf将整数转换为字符串
         // HF_number=(bar_value*i)/100;
-        // snprintf(num_str, sizeof(num_str), "%d", bar_value);  
-        
-       
+        // snprintf(num_str, sizeof(num_str), "%d", bar_value);
+
+
         // _ui_label_set_property(ui_Label1, _UI_LABEL_PROPERTY_TEXT, num_str);
     }
     else
     {
-      bar_value = 0;  
-      lv_bar_set_value(ui_Bar2, 0, LV_ANIM_ON); // 启用动画效果    
+      bar_value = 0;
+      lv_bar_set_value(ui_Bar2, 0, LV_ANIM_ON); // 启用动画效果
     }
-}  
+}
 void ui_working_screen_init(void)
 {
     ui_working = lv_obj_create(NULL);
