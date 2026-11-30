@@ -8,23 +8,25 @@
 #pragma once
 #include <esp_err.h>
 #include <freertos/FreeRTOS.h>
+#include "wifi_prov_status.h"
 
 #ifdef __cplusplus
-#include <memory>
 extern "C"
 {
 #endif
 
 	bool      app_wifi_handler_init(void);
 	esp_err_t app_wifi_handler_start(TickType_t ticks_to_wait);
-	void      wifi_handler_stop_provisioning(void);
 	bool      wifi_handler_is_connected(void);
-	bool      wifi_handler_prov_failed(void);
-	void      wifi_handler_get_info(char* ssid, size_t ssid_len, char* ip, size_t ip_len, bool* connected);
-	bool      ui_start_provisioning(uint8_t **out_buf);
-	void      ui_stop_provisioning(void);
+	void      wifi_handler_get_info(wifi_info_t* out);  // from a cache, never blocks
+	void      wifi_handler_update_rssi(void);           // refreshes the signal strength in it; may block
+
+	// Wi-Fi setup (BLE provisioning). These return at once; follow the progress with wifi_prov_get_status().
+	void wifi_prov_start(void);
+	void wifi_prov_retry(void);   // after a failure: new session
+	void wifi_prov_cancel(void);  // back to the previous network, if any
+	void wifi_prov_get_status(wifi_prov_status_t* out);
 
 #ifdef __cplusplus
-	std::unique_ptr<uint8_t[]> wifi_handler_start_provisioning(void);
 }
 #endif

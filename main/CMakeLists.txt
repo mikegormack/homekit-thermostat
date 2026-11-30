@@ -16,4 +16,13 @@ idf_component_register(SRC_DIRS
                     qrcodegen
                     espressif__esp_lcd_touch_cst816s
                     bme280
-                    thermostat)
+                    floor_sensor
+                    thermostat
+                    esp_http_server
+                    json
+                    app_update
+                    esp_app_format
+                    esp_timer)
+
+# WebLog.cpp wraps the panic handler to keep crash details for the /logs and /system pages.
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")

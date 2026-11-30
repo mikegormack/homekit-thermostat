@@ -19,6 +19,14 @@ extern "C" {
 
 // SCREEN: ui_Screen1 (thermostat homescreen)
 void ui_Screen1_screen_init(void);
+
+// Switch screens. Call in the LVGL task.
+void ui_go_home(void);
+void ui_go_menu(bool top);  // top = false: back to where the menu was left
+void ui_go_wifi_setup(void);
+
+// The fonts only have ASCII: anything else becomes '?'
+void ui_copy_ascii(char *dst, size_t size, const char *src);
 extern lv_obj_t * ui_Screen1;
 
 #include "screens/ui_homescreen.h"

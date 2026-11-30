@@ -11,6 +11,8 @@ class Thermostat {
 public:
     static constexpr float HYSTERESIS    = 0.5f;
     static constexpr float AWAY_SETPOINT = 7.0f;  // frost protection outside home windows
+    static constexpr float MIN_SETPOINT  = 5.0f;
+    static constexpr float MAX_SETPOINT  = 35.0f;
     static constexpr int   MAX_WINDOWS   = 2;
 
     enum class DayType : uint8_t { WEEKDAY = 0, WEEKEND = 1 };
@@ -26,6 +28,16 @@ public:
         uint8_t _pad[3];
     };
 
+    // Consistent snapshot of the state
+    struct Status {
+        bool     heating;
+        bool     away;
+        bool     override_active;
+        uint32_t override_remaining_s;
+        float    setpoint;
+        bool     time_valid;  // the clock has been set; until then the schedule is not used
+    };
+
     using HeatingCb = std::function<void(bool heating_on)>;
 
     Thermostat();
@@ -38,8 +50,11 @@ public:
 
     // Call periodically with the latest sensor reading.
     // Home/away is derived from the schedule (and any active override).
-    // Fires callback on heating state change.
-    void update(float current_temp);
+    // Fires callback on heating state change. Returns true if an override ran out.
+    bool update(float current_temp);
+
+    // Call instead of update() when there is no usable reading: heating is forced off.
+    bool update_no_sensor();
 
     // Schedule configuration — call save() afterwards to persist
     void       set_window(DayType day, int idx, const TimeWindow &w);
@@ -47,11 +62,13 @@ public:
 
     // Manually force home mode with a specific setpoint for the given number of hours.
     // Overrides the schedule until the duration expires or clear_override() is called.
-    void set_override(float setpoint, float hours);
+    // away = true makes it an away period instead. The set point is limited to MIN..MAX_SETPOINT.
+    void set_override(float setpoint, float hours, bool away = false);
     void clear_override();
     bool is_override_active() const;
 
     // Read-only state, updated by update()
+    Status get_status() const;
     bool  is_away()    const;
     bool  is_heating() const;
     float get_setpoint() const;
@@ -63,10 +80,13 @@ private:
     float      m_setpoint;
     HeatingCb  m_cb;
     SemaphoreHandle_t m_mutex;
+    SemaphoreHandle_t m_save_mutex;
 
-    time_t m_override_until;    // 0 = no override
-    float  m_override_setpoint;
+    int64_t m_override_until;   // esp_timer time (us), unaffected by clock changes; 0 = no override
+    float   m_override_setpoint;
+    bool    m_override_away;
 
-    float resolve_setpoint(int hour, int minute, int wday, time_t now, bool &out_away) const;
-    bool  window_active(const TimeWindow &w, int h, int min) const;
+    bool  evaluate(const float *temp);
+    float resolve_setpoint(int hour, int minute, int wday, bool time_valid, bool &out_away) const;
+    bool  window_active(const TimeWindow &w, int h, int min, bool from_yesterday) const;
 };

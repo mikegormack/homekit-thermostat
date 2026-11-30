@@ -1,0 +1,43 @@
+#pragma once
+
+#include <esp_http_server.h>
+#include <functional>
+
+#include "ThermostatControl.h"
+
+class ControlServer
+{
+public:
+    static constexpr int NUM_DAYS    = 2;  // Thermostat::DayType: weekday, weekend
+    static constexpr int NUM_WINDOWS = Thermostat::MAX_WINDOWS;
+
+    using Window = Thermostat::TimeWindow;
+    using Week   = Window[NUM_DAYS][NUM_WINDOWS];
+
+    std::function<ThermostatControl::Status()>       status;
+    std::function<void(float setpoint, float hours)> override_set;
+    std::function<void()>                            override_clear;
+    std::function<Window(int day, int idx)>          sched_get;
+    std::function<bool(const Week &w)>               sched_set;  // false = could not be saved
+    std::function<int()>                             tz_get;
+    std::function<void(int idx)>                     tz_set;
+    std::function<bool(int idx)>                     sensor_set;  // ThermostatControl::Sensor; false = not stored
+    std::function<int(char *buf, int len)>           log_get;    // returns bytes written
+    std::function<void()>                            log_clear;
+
+    void start(httpd_handle_t server);  // register handlers on a shared httpd
+
+private:
+    static esp_err_t index_handler(httpd_req_t *req);
+    static esp_err_t events_handler(httpd_req_t *req);   // /events page
+    static esp_err_t status_handler(httpd_req_t *req);
+    static esp_err_t override_handler(httpd_req_t *req);
+    static esp_err_t override_clear_handler(httpd_req_t *req);
+    static esp_err_t sched_get_handler(httpd_req_t *req);
+    static esp_err_t sched_post_handler(httpd_req_t *req);
+    static esp_err_t tz_get_handler(httpd_req_t *req);
+    static esp_err_t tz_post_handler(httpd_req_t *req);
+    static esp_err_t sensor_post_handler(httpd_req_t *req);
+    static esp_err_t log_handler(httpd_req_t *req);
+    static esp_err_t log_clear_handler(httpd_req_t *req);
+};

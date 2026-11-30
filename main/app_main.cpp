@@ -12,12 +12,15 @@
 #include "driver/i2c_master.h"
 #include "driver/spi_master.h"
 #include "esp_timer.h"
+#include "esp_system.h"
 #include "esp_lcd_panel_io.h"
+#include "esp_lcd_panel_commands.h"
 #include "esp_lcd_panel_vendor.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_err.h"
 #include "esp_log.h"
 #include "nvs_flash.h"
+#include "esp_app_desc.h"
 
 #include "lvgl.h"
 #include "lv_demos.h"
@@ -25,9 +28,22 @@
 #include "iot_button.h"
 
 #include "bme280.h"
+#include "floor_sensor.h"
 #include "ui/screens/ui_homescreen.h"
 #include <app_wifi_handler.h>
 #include "ui/screens/ui_wifi_prov.h"
+#include "ui/screens/ui_menu.h"
+#include "ui/ui_dim.h"
+
+#include <thermostat.h>
+#include "ControlServer.h"
+#include "EventLog.h"
+#include "SystemServer.h"
+#include "ThermostatControl.h"
+#include "Timezones.h"
+#include "WebBase.h"
+#include "WebLog.h"
+#include "relay_pins.h"
 
 //************** */
 #include "led_strip.h"
@@ -107,7 +123,15 @@ typedef enum {
 #define SENSOR_PIN_SDA        (GPIO_NUM_40)
 #define SENSOR_PIN_SCL        (GPIO_NUM_39)
 
-static bme280_handle_t bme280 = NULL;
+// Floor probe. The resistors are R3 and R4 of the board; the probe is wired to it, so its two values
+// have to match the one in use (10 kOhm at 25 degC is the most common for floor heating).
+#define FLOOR_PROBE_R25       10000.0f
+#define FLOOR_PROBE_BETA      3950.0f
+#define FLOOR_R_PULLUP        10000.0f
+#define FLOOR_R_SERIES        100.0f
+
+static bme280_handle_t       bme280       = NULL;
+static floor_sensor_handle_t floor_sensor = NULL;
 static esp_lcd_panel_io_handle_t s_lcd_io = NULL;
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 //////////////////// Please update the following configuration according to LVGL ///////////////////////////////////////
@@ -116,7 +140,7 @@ static esp_lcd_panel_io_handle_t s_lcd_io = NULL;
 #define EXAMPLE_LVGL_TICK_PERIOD_MS    2
 #define EXAMPLE_LVGL_TASK_MAX_DELAY_MS 500
 #define EXAMPLE_LVGL_TASK_MIN_DELAY_MS 2
-#define EXAMPLE_LVGL_TASK_STACK_SIZE   (4 * 1024)
+#define EXAMPLE_LVGL_TASK_STACK_SIZE   (6 * 1024)
 #define EXAMPLE_LVGL_TASK_PRIORITY     2
 
 #define HF_ws2812  0
@@ -330,7 +354,7 @@ static const sh8601_lcd_init_cmd_t lcd_init_cmds[] = {
     {0x3A, (uint8_t []){0x55}, 1, 0},
     {0x35, (uint8_t []){0x00}, 0, 10},
     {0x53, (uint8_t []){0x20}, 1, 10},
-    {0x51, (uint8_t []){0xFF}, 1, 10},
+    {LCD_CMD_WRDISBV, (uint8_t []){0xFF}, 1, 10},
     {0x63, (uint8_t []){0xFF}, 1, 10},
     {0x2A, (uint8_t []){0x00,0x06,0x01,0xD7}, 4, 0},
     {0x2B, (uint8_t []){0x00,0x00,0x01,0xD1}, 4, 0},
@@ -345,7 +369,7 @@ static const sh8601_lcd_init_cmd_t lcd_init_cmds[] = {
     {0x3A, (uint8_t []){0x55}, 1, 0},
     {0x35, (uint8_t []){0x00}, 0, 10},
     {0x53, (uint8_t []){0x20}, 1, 10},
-    {0x51, (uint8_t []){0xFF}, 1, 10},
+    {LCD_CMD_WRDISBV, (uint8_t []){0xFF}, 1, 10},
     {0x63, (uint8_t []){0xFF}, 1, 10},
     {0x2A, (uint8_t []){0x00,0x06,0x01,0xDD}, 4, 0},
     {0x2B, (uint8_t []){0x00,0x00,0x01,0xD1}, 4, 0},
@@ -462,30 +486,232 @@ void button_init(uint32_t button_num)
     ESP_ERROR_CHECK(err);
 }
 
-static void set_backlight_brightness(uint8_t percent)
+// Over QSPI the display takes a 32 bit word: how to send it (opcode), the command and a zero byte. It ignores
+// a command without the rest. The SH8601 driver has the same opcode, but only for itself.
+#define LCD_QSPI_OPCODE_WRITE_CMD  0x02
+#define LCD_QSPI_CMD(cmd)          ((LCD_QSPI_OPCODE_WRITE_CMD << 24) | ((cmd) << 8))
+
+// Called in the LVGL task, which also draws: two tasks must not use the display at the same time.
+static void set_backlight_brightness(int percent)
 {
     if (!s_lcd_io) return;
     uint8_t val = (uint8_t)((percent * 0xFF) / 100);
-    esp_lcd_panel_io_tx_param(s_lcd_io, 0x51, &val, 1);
+    esp_lcd_panel_io_tx_param(s_lcd_io, LCD_QSPI_CMD(LCD_CMD_WRDISBV), &val, 1);
 }
 
-static void sensor_task(void *arg)
+static EventLog          s_event_log;
+static Thermostat        s_thermostat;
+static ThermostatControl s_control(s_thermostat, s_event_log);
+static WebBase           s_web;
+static SystemServer      s_system_server;
+static ControlServer     s_control_server;
+
+// Called from the control task whenever the state has been evaluated.
+static void update_homescreen(const ThermostatControl::Status &st)
 {
-    bme280_data_t data;
-    while (1) {
-        if (bme280_read(bme280, &data) == ESP_OK) {
-            if (example_lvgl_lock(100)) {
-                ui_homescreen_set_current_temp(data.temperature);
-                ui_homescreen_set_humidity(data.humidity);
-                example_lvgl_unlock();
-            }
-        }
-        vTaskDelay(pdMS_TO_TICKS(5000));
+    wifi_info_t wifi;
+    wifi_handler_update_rssi();  // may block, so not with the LVGL lock held
+    wifi_handler_get_info(&wifi);
+
+    ui_homescreen_status_t home = {};
+    home.primary_floor        = st.primary == ThermostatControl::Sensor::FLOOR;
+    home.sensor_ok            = st.main().ok;
+    home.temperature          = st.main().temperature;
+    home.alt_ok               = st.other().ok;
+    home.alt_temperature      = st.other().temperature;
+    home.humidity_ok          = st.ambient().ok;
+    home.humidity             = st.humidity;
+    home.setpoint             = st.th.setpoint;
+    home.heating              = st.th.heating;
+    home.away                 = st.th.away;
+    home.override_active      = st.th.override_active;
+    home.override_remaining_s = st.th.override_remaining_s;
+    home.time_valid           = st.th.time_valid;
+    home.wifi_rssi            = wifi.connected ? wifi.rssi : 0;
+
+    if (!example_lvgl_lock(500))
+        return;
+    ui_homescreen_update(&home);
+    example_lvgl_unlock();
+}
+
+static void log_boot(void)
+{
+    esp_reset_reason_t rr    = esp_reset_reason();
+    bool               crash = rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT;
+    s_event_log.add(LogSrc::SYSTEM, crash ? LogEvt::CRASH : LogEvt::BOOT, (uint16_t)rr);
+}
+
+static void thermostat_start(void)
+{
+    s_thermostat.set_heating_callback([](bool on) {
+        // TODO: no heating output is defined for this hardware yet. Switch the relay/boiler here.
+        ESP_LOGI(TAG, "Heat demand %s", on ? "on" : "off");
+    });
+
+    static const ui_homescreen_callbacks_t home_cbs = {
+        .adjust_set_temp = [](float delta) { s_control.request_adjust(LogSrc::KNOB, delta); },
+        .toggle_away     = []() { s_control.request_toggle_away(LogSrc::KNOB); },
+    };
+    ui_homescreen_register_callbacks(&home_cbs);
+
+    s_control.on_update = update_homescreen;
+    s_control.start(bme280, floor_sensor);
+}
+
+#if CONFIG_ESP_CONSOLE_UART
+#error "RELAY1 is on the pin UART0 sends on. Set the console to USB Serial/JTAG (Component config > ESP System Settings)."
+#endif
+
+// Both relays off, latched: the pins then stay low through a restart or crash, while the chip's boot code
+// would otherwise send text on RELAY1. Whatever drives the relays later has to call gpio_hold_dis() first.
+static void relays_off(void)
+{
+    const gpio_num_t pins[] = {(gpio_num_t)RELAY1_GPIO, (gpio_num_t)RELAY2_GPIO};
+    for (gpio_num_t pin : pins) {
+        ESP_ERROR_CHECK(gpio_set_level(pin, 0));
+        const gpio_config_t cfg = {
+            .pin_bit_mask = 1ULL << pin,
+            .mode         = GPIO_MODE_OUTPUT,
+            .pull_up_en   = GPIO_PULLUP_DISABLE,
+            .pull_down_en = GPIO_PULLDOWN_ENABLE,
+            .intr_type    = GPIO_INTR_DISABLE,
+        };
+        ESP_ERROR_CHECK(gpio_config(&cfg));
+        ESP_ERROR_CHECK(gpio_hold_en(pin));
     }
+}
+
+static const char *restart_text(void)
+{
+    switch (esp_reset_reason()) {
+        case ESP_RST_POWERON:  return "power on";
+        case ESP_RST_SW:       return "software";
+        case ESP_RST_BROWNOUT: return "low voltage";
+        case ESP_RST_PANIC:
+        case ESP_RST_INT_WDT:
+        case ESP_RST_TASK_WDT:
+        case ESP_RST_WDT:      return "crash";
+        default:               return "other";
+    }
+}
+
+// The menu calls these in the LVGL task: nothing here may block or touch NVS.
+static void menu_init(void)
+{
+    static_assert(UI_MENU_WINDOWS == Thermostat::MAX_WINDOWS);
+    static_assert(UI_SENSORS == ThermostatControl::NUM_SENSORS);
+    static_assert(UI_SENSOR_AMBIENT == (int)ThermostatControl::Sensor::AMBIENT);
+    static_assert(UI_SENSOR_FLOOR == (int)ThermostatControl::Sensor::FLOOR);
+    static_assert(UI_MENU_MIN_SETPOINT == Thermostat::MIN_SETPOINT && UI_MENU_MAX_SETPOINT == Thermostat::MAX_SETPOINT);
+
+    static const ui_menu_callbacks_t menu_cbs = {
+        .get_status =
+            [](ui_menu_status_t *out) {
+                Thermostat::Status st     = s_control.status().th;
+                out->override_active      = st.override_active;
+                out->override_remaining_s = st.override_remaining_s;
+                out->setpoint             = st.setpoint;
+            },
+        .resume_schedule = []() { s_control.request_clear(LogSrc::KNOB); },
+        .get_window =
+            [](int day, int idx, ui_menu_window_t *out) {
+                Thermostat::TimeWindow w = s_thermostat.get_window((Thermostat::DayType)day, idx);
+                out->enabled             = w.enabled;
+                out->start_h             = w.start_h;
+                out->start_min           = w.start_min;
+                out->end_h               = w.end_h;
+                out->end_min             = w.end_min;
+                out->setpoint            = w.setpoint;
+            },
+        .save_window =
+            [](int day, int idx, const ui_menu_window_t *in) {
+                Thermostat::TimeWindow w = {};
+                w.enabled                = in->enabled;
+                w.start_h                = in->start_h;
+                w.start_min              = in->start_min;
+                w.end_h                  = in->end_h;
+                w.end_min                = in->end_min;
+                w.setpoint               = in->setpoint;
+                s_control.request_window(LogSrc::KNOB, day, idx, w);
+            },
+        .timezone_count = timezone_count,
+        .timezone_name  = timezone_name,
+        .get_timezone   = timezone_current,
+        .set_timezone   = [](int idx) { s_control.request_timezone(LogSrc::KNOB, idx); },
+        .get_sensor     = []() { return (int)s_control.primary(); },
+        .set_sensor = [](int idx) { s_control.request_primary(LogSrc::KNOB, (ThermostatControl::Sensor)idx); },
+        .get_reading =
+            [](int idx, float *temperature) {
+                ThermostatControl::Reading r = s_control.status().reading[idx];
+                *temperature                 = r.temperature;
+                return r.ok;
+            },
+        .save_state =
+            []() {
+                switch (s_control.save_state()) {
+                    case ThermostatControl::SaveState::PENDING: return UI_SAVE_PENDING;
+                    case ThermostatControl::SaveState::OK:      return UI_SAVE_OK;
+                    default:                                    return UI_SAVE_FAILED;
+                }
+            },
+        .get_wifi = wifi_handler_get_info,
+        .get_info =
+            [](ui_menu_info_t *out) {
+                const esp_app_desc_t *desc = esp_app_get_description();
+                snprintf(out->version, sizeof(out->version), "%s", desc->version);
+                snprintf(out->built, sizeof(out->built), "%s %.5s", desc->date, desc->time);
+                out->restart   = restart_text();
+                out->uptime_s  = (uint32_t)(esp_timer_get_time() / 1000000);
+                out->heap_free = esp_get_free_heap_size();
+            },
+    };
+    ui_menu_register_callbacks(&menu_cbs);
+}
+
+static void web_start(void)
+{
+    s_control_server.status         = []() { return s_control.status(); };
+    s_control_server.override_set   = [](float sp, float hours) { s_control.request_override(LogSrc::WEB, sp, hours); };
+    s_control_server.override_clear = []() { s_control.request_clear(LogSrc::WEB); };
+    s_control_server.sched_get      = [](int day, int idx) {
+        return s_thermostat.get_window((Thermostat::DayType)day, idx);
+    };
+    s_control_server.sched_set = [](const ControlServer::Week &week) {
+        for (int d = 0; d < ControlServer::NUM_DAYS; d++)
+            for (int i = 0; i < ControlServer::NUM_WINDOWS; i++)
+                s_thermostat.set_window((Thermostat::DayType)d, i, week[d][i]);
+        bool saved = s_thermostat.save() == ESP_OK;
+        s_event_log.add(LogSrc::WEB, LogEvt::SCHED_SAVED);
+        s_control.request_refresh();
+        return saved;
+    };
+    s_control_server.tz_get = []() { return timezone_load(); };
+    s_control_server.tz_set = [](int idx) {
+        timezone_apply(idx);
+        s_event_log.add(LogSrc::WEB, LogEvt::TIMEZONE, (uint16_t)idx);
+        s_control.request_refresh();
+    };
+    s_control_server.sensor_set = [](int idx) {
+        bool saved = s_control.set_primary(LogSrc::WEB, (ThermostatControl::Sensor)idx);
+        s_control.request_refresh();
+        return saved;
+    };
+    s_control_server.log_get   = [](char *buf, int len) { return s_event_log.toJson(buf, len); };
+    s_control_server.log_clear = []() { s_event_log.clear(); };
+
+    s_web.start();
+    if (!s_web.getHandle())
+        return;
+    s_system_server.start(s_web.getHandle());
+    s_control_server.start(s_web.getHandle());
 }
 
 extern "C" void app_main(void)
 {
+    relays_off();
+    weblog::init();  // before other tasks start, so their output is captured
+
     static lv_disp_draw_buf_t disp_buf;
     static lv_disp_drv_t disp_drv;
 
@@ -668,6 +894,18 @@ extern "C" void app_main(void)
         ESP_LOGE(TAG, "Initialize BME280 failed");
     }
 
+    ESP_LOGI(TAG, "Initialize floor sensor");
+    const floor_sensor_config_t floor_cfg = {
+        .bus      = sensor_bus,
+        .r25      = FLOOR_PROBE_R25,
+        .beta     = FLOOR_PROBE_BETA,
+        .r_pullup = FLOOR_R_PULLUP,
+        .r_series = FLOOR_R_SERIES,
+    };
+    if (floor_sensor_init(&floor_cfg, &floor_sensor) != ESP_OK) {
+        ESP_LOGW(TAG, "No floor sensor found");
+    }
+
     ESP_LOGI(TAG, "Initialize LVGL library");
     lv_init();
     lv_color_t *buf1 = (lv_color_t *)heap_caps_malloc(EXAMPLE_LVGL_BUFF_SIZE * sizeof(lv_color_t), MALLOC_CAP_DMA);
@@ -724,16 +962,25 @@ extern "C" void app_main(void)
     }
     ESP_ERROR_CHECK(nvs_ret);
 
-    app_wifi_handler_init();
+    s_event_log.load();
+    log_boot();
+    timezone_init();
+    s_thermostat.load();  // before the screens, which show and edit the schedule
+    s_control.load();
+
+    bool net_ok = app_wifi_handler_init();
 
     {
         const ui_wifi_callbacks_t wifi_cbs = {
-            .is_connected       = wifi_handler_is_connected,
-            .start_provisioning = ui_start_provisioning,
-            .stop_provisioning  = ui_stop_provisioning,
+            .start              = wifi_prov_start,
+            .retry              = wifi_prov_retry,
+            .cancel             = wifi_prov_cancel,
+            .get_status         = wifi_prov_get_status,
         };
         ui_wifi_register_callbacks(&wifi_cbs);
     }
+    menu_init();
+    ui_dim_register_callback(set_backlight_brightness);
 
     lvgl_mux = xSemaphoreCreateMutex();
     assert(lvgl_mux);
@@ -744,6 +991,7 @@ extern "C" void app_main(void)
         ui_init();
         example_lvgl_unlock();
     }
-set_backlight_brightness(50);
-    xTaskCreate(sensor_task, "sensor", 3072, NULL, 1, NULL);
+    thermostat_start();
+    if (net_ok)
+        web_start();
 }

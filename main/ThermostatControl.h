@@ -1,0 +1,119 @@
+#pragma once
+
+#include <atomic>
+#include <functional>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <freertos/semphr.h>
+
+#include <bme280.h>
+#include <floor_sensor.h>
+#include <thermostat.h>
+
+#include "EventLog.h"
+
+// Runs the thermostat: samples the sensors, evaluates the schedule/override and reports changes.
+// The heating follows the primary sensor. If that has no reading the heating is off, even if the other
+// one works: the set point is meant for the sensor that was selected.
+// Everything happens in one task; the web pages and the knob only queue requests to it, so they
+// never touch NVS or LVGL from their own (small-stack) contexts.
+class ThermostatControl
+{
+public:
+    static constexpr int   SAMPLE_MS           = 5000;
+    static constexpr int   MAX_SENSOR_FAILURES = 3;      // consecutive, then heating is forced off
+    static constexpr float KNOB_OVERRIDE_HOURS = 2.0f;
+    static constexpr float HOME_SETPOINT       = 21.0f;  // used when the button forces "home"
+
+    // Stored in NVS and in the event log: do not renumber
+    enum class Sensor : uint8_t { AMBIENT = 0, FLOOR = 1 };
+    static constexpr int NUM_SENSORS = 2;
+
+    struct Reading
+    {
+        bool  ok          = false;
+        float temperature = 0;
+    };
+
+    struct Status
+    {
+        Thermostat::Status th      = {};
+        Sensor             primary = Sensor::AMBIENT;
+        Reading            reading[NUM_SENSORS];
+        float              humidity = 0;  // measured by the ambient sensor
+        float              pressure = 0;
+
+        const Reading &ambient() const { return reading[(int)Sensor::AMBIENT]; }
+        const Reading &main() const { return reading[(int)primary]; }
+        const Reading &other() const { return reading[1 - (int)primary]; }
+    };
+
+    std::function<void(const Status &)> on_update;  // called from the control task
+
+    ThermostatControl(Thermostat &th, EventLog &log);
+
+    void   load();  // selected sensor, call once after nvs_flash_init()
+    void   start(bme280_handle_t ambient, floor_sensor_handle_t floor);  // null: there is no such sensor
+    Status status() const;
+
+    // Which sensor the heating follows. Takes effect at the next evaluation (see request_refresh()).
+    // set_primary() writes NVS, so not for the LVGL task; false if the choice could not be stored.
+    Sensor primary() const { return m_primary; }
+    bool   set_primary(LogSrc src, Sensor sensor);
+
+    // Requests, safe from any task (not from an ISR). Dropped if the queue is full.
+    void request_override(LogSrc src, float setpoint, float hours);
+    void request_adjust(LogSrc src, float delta);
+    void request_toggle_away(LogSrc src);
+    void request_clear(LogSrc src);
+    void request_refresh();  // re-evaluate now, e.g. after the schedule or timezone changed
+
+    // Settings from the knob menu. Apply and store in the control task; the outcome is in save_state().
+    // One at a time: a second request while one is pending replaces its outcome.
+    enum class SaveState : uint8_t { PENDING, OK, FAILED };
+    void      request_window(LogSrc src, int day, int idx, const Thermostat::TimeWindow &w);
+    void      request_timezone(LogSrc src, int idx);
+    void      request_primary(LogSrc src, Sensor sensor);
+    SaveState save_state() const { return m_save_state; }
+
+private:
+    enum class Cmd : uint8_t { OVERRIDE, ADJUST, TOGGLE_AWAY, CLEAR, REFRESH, WINDOW, TIMEZONE, PRIMARY };
+    struct Request
+    {
+        Cmd                    cmd;
+        LogSrc                 src;
+        float                  value  = 0;
+        float                  hours  = 0;
+        uint8_t                day    = 0;
+        uint8_t                idx    = 0;
+        Thermostat::TimeWindow window = {};
+    };
+
+    Thermostat           &m_th;
+    EventLog             &m_log;
+    bme280_handle_t       m_ambient = nullptr;
+    floor_sensor_handle_t m_floor   = nullptr;
+    QueueHandle_t         m_queue;
+    SemaphoreHandle_t     m_mutex;       // guards m_status
+    SemaphoreHandle_t     m_save_mutex;  // one set_primary() at a time
+    Status                m_status;
+
+    std::atomic<SaveState> m_save_state{SaveState::OK};
+    std::atomic<Sensor>    m_primary{Sensor::AMBIENT};
+
+    int        m_failures[NUM_SENSORS] = {};  // consecutive
+    bool       m_fault_logged   = false;  // of the primary sensor
+    bool       m_adjust_pending = false;  // knob moved: log once it has been still for a moment
+    LogSrc     m_adjust_src     = LogSrc::KNOB;
+    TickType_t m_adjust_tick    = 0;
+
+    static void task_entry(void *arg);
+    void        run();
+    bool        send(const Request &r);
+    void        send_save(const Request &r);
+    void        handle(const Request &r);
+    void        sample(Status &st);
+    void        record(Status &st, Sensor sensor, bool present, bool ok, float temperature);
+    void        check_primary(Status &st);
+    void        evaluate(Status &st);
+};
