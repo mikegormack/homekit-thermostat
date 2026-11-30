@@ -46,7 +46,7 @@ static const char *CONTROL_HTML = R"html(<!DOCTYPE html>
     td, th { padding: 6px 10px 6px 0; text-align: left; }
     th     { font-weight: normal; color: #666; font-size: 0.9em; }
     td:first-child { white-space: nowrap; }
-    #msg, #omsg, #tzmsg, #psmsg { font-size: 0.9em; }
+    #msg, #omsg, #tzmsg, #psmsg, #mdmsg, #frmsg { font-size: 0.9em; }
   </style>
 </head>
 <body>
@@ -65,6 +65,18 @@ static const char *CONTROL_HTML = R"html(<!DOCTYPE html>
     <div class="row"><span class="lbl">Heat demand</span><span id="heat" class="off">--</span></div>
     <div class="row"><span class="lbl">Time</span><span id="time">--</span></div>
     <div class="row">
+      <label class="lbl" for="md">Mode</label>
+      <select id="md" onchange="saveMode()"></select>
+      <span id="mdmsg"></span>
+    </div>
+    <div class="row">
+      <label class="lbl" for="fr">Frost protection</label>
+      <input type="checkbox" id="fr" onchange="saveFrost()">
+      <span id="frmsg"></span>
+    </div>
+    <p class="note">Away keeps 7 &deg;C until another mode is selected. Off does not heat at all, unless frost
+      protection is on: then it keeps 7 &deg;C. Selecting a mode ends a temporary set point.</p>
+    <div class="row">
       <label class="lbl" for="psens">Primary sensor</label>
       <select id="psens" onchange="saveSensor()"></select>
       <span id="psmsg"></span>
@@ -74,12 +86,12 @@ static const char *CONTROL_HTML = R"html(<!DOCTYPE html>
 
   <div class="card">
     <h2>Temporary Set Point</h2>
-    <p class="note">Overrides the schedule for a while, then goes back to it.</p>
+    <p class="note">Overrides the mode for a while, also if it is off, then goes back to it.</p>
     <div class="row">
       <input type="number" id="osp" min="5" max="35" step="0.5" value="21"> &deg;C for
       <input type="number" id="ohr" min="0.5" max="24" step="0.5" value="2"> hours
       <button onclick="setOverride()">Set</button>
-      <button class="stop" id="oclr" onclick="clearOverride()" disabled>Resume schedule</button>
+      <button class="stop" id="oclr" onclick="clearOverride()" disabled>Cancel</button>
     </div>
     <div id="omsg"></div>
   </div>
@@ -107,6 +119,7 @@ static const char *CONTROL_HTML = R"html(<!DOCTYPE html>
   <script>
     const DAYS = ['Mon–Fri', 'Sat–Sun'], WINDOWS = 2;
     const SENSORS = ['Ambient', 'Floor'];
+    const MODES = ['Schedule', 'Away', 'Off'];
     function $(id) { return document.getElementById(id); }
     function pad(n) { return String(n).padStart(2,'0'); }
 
@@ -136,12 +149,14 @@ static const char *CONTROL_HTML = R"html(<!DOCTYPE html>
         $('alt').className     = d.alt !== null ? '' : 'off';
         if (document.activeElement !== $('psens')) $('psens').value = d.primary;
         $('hum').textContent  = d.hum !== null ? d.hum.toFixed(0) + '% RH  ' + d.press.toFixed(0) + ' hPa' : '--';
-        $('sp').textContent   = d.setpoint.toFixed(1) + ' °C';
-        $('mode').textContent = (d.away ? 'away' : 'home') +
+        if (document.activeElement !== $('md')) $('md').value = d.mode;
+        $('fr').checked       = d.frost;
+        $('sp').textContent   = d.off && !d.frost ? '--' : d.setpoint.toFixed(1) + ' °C';
+        $('mode').textContent = (d.off ? (d.frost ? 'off, frost protection' : 'off') : d.away ? 'away' : 'home') +
           (d.override ? ', temporary (' + fmtRemaining(d.remaining) + ' remaining)' : '');
         $('heat').textContent = d.heating ? 'ON' : 'OFF';
         $('heat').className   = d.heating ? 'on' : 'off';
-        $('time').textContent = d.time || 'not set yet (waiting for NTP, frost protection only)';
+        $('time').textContent = d.time || 'not set yet (waiting for NTP' + (d.mode ? ')' : ', frost protection only)');
         $('oclr').disabled    = !d.override;
       }).catch(() => {});
     }
@@ -218,6 +233,19 @@ static const char *CONTROL_HTML = R"html(<!DOCTYPE html>
         .then(() => { $('psens').blur(); setTimeout(refreshStatus, 300); });
     }
 
+    function saveMode() {
+      post('/api/mode', { mode: parseInt($('md').value) })
+        .then(t => flash('mdmsg', t)).catch(e => flash('mdmsg', e.message))
+        .then(() => { $('md').blur(); setTimeout(refreshStatus, 300); });
+    }
+
+    function saveFrost() {
+      post('/api/frost', { on: $('fr').checked })
+        .then(t => flash('frmsg', t)).catch(e => flash('frmsg', e.message))
+        .then(() => setTimeout(refreshStatus, 300));
+    }
+
+    $('md').innerHTML = MODES.map((n, i) => '<option value="' + i + '">' + n + '</option>').join('');
     $('psens').innerHTML = SENSORS.map((n, i) => '<option value="' + i + '">' + n + '</option>').join('');
     buildSchedule();
     // One request at a time: the device keeps only a few sockets open.
@@ -267,12 +295,13 @@ static const char *EVENTS_HTML = R"html(<!DOCTYPE html>
 
     const SRC = { 0:'WEB', 1:'KNOB', 2:'SCHED', 255:'SYS' };
     const EVT = {
-      1:'heat demand on', 2:'heat demand off', 3:'temporary set point', 4:'schedule resumed',
+      1:'heat demand on', 2:'heat demand off', 3:'temporary set point', 4:'temporary set point cancelled',
       5:'temporary set point ended', 6:'home', 7:'away', 8:'schedule saved',
       9:'sensor fault, heating off', 10:'boot', 11:'crash', 12:'sensor ok',
-      13:'timezone changed', 14:'primary sensor selected'
+      13:'timezone changed', 14:'primary sensor selected', 15:'mode', 16:'frost protection'
     };
     const SENSORS = { 0:'ambient', 1:'floor' };
+    const MODES = { 0:'schedule', 1:'away', 2:'off' };
     const RST = { 1:'power on', 2:'reset pin', 3:'software', 4:'panic', 5:'interrupt watchdog',
                   6:'task watchdog', 7:'watchdog', 8:'deep sleep', 9:'brownout', 10:'SDIO' };
 
@@ -296,6 +325,10 @@ static const char *EVENTS_HTML = R"html(<!DOCTYPE html>
         if (t !== -32768) extra = ' (' + (t / 10).toFixed(1) + '°C)';   // no reading
       } else if (e.type === 9 || e.type === 12 || e.type === 14) {
         extra = ' (' + (SENSORS[e.val] || 'sensor ' + e.val) + ')';
+      } else if (e.type === 15) {
+        extra = ' ' + (MODES[e.val] || e.val);
+      } else if (e.type === 16) {
+        extra = e.val ? ' on' : ' off';
       } else if (e.type === 10 || e.type === 11) {
         extra = ' (' + (RST[e.val] || 'reason ' + e.val) + ')';
       }
@@ -424,6 +457,8 @@ void ControlServer::start(httpd_handle_t server)
         {"/api/timezone", HTTP_GET, tz_get_handler, this},
         {"/api/timezone", HTTP_POST, tz_post_handler, this},
         {"/api/sensor", HTTP_POST, sensor_post_handler, this},
+        {"/api/mode", HTTP_POST, mode_post_handler, this},
+        {"/api/frost", HTTP_POST, frost_post_handler, this},
         {"/api/log", HTTP_GET, log_handler, this},
         {"/api/log/clear", HTTP_POST, log_clear_handler, this},
     };
@@ -471,12 +506,13 @@ esp_err_t ControlServer::status_handler(httpd_req_t *req)
         strftime(when, sizeof(when), "\"%a %Y-%m-%d %H:%M\"", &t);
     }
 
-    char buf[320];
+    char buf[384];
     snprintf(buf, sizeof(buf),
              "{\"primary\":%d,\"temp\":%s,\"alt\":%s,%s,\"setpoint\":%.1f,\"heating\":%s,\"away\":%s,"
-             "\"override\":%s,\"remaining\":%lu,\"time\":%s}",
+             "\"override\":%s,\"remaining\":%lu,\"mode\":%d,\"off\":%s,\"frost\":%s,\"time\":%s}",
              (int)st.primary, temp, alt, air, st.th.setpoint, st.th.heating ? "true" : "false", st.th.away ? "true" : "false",
-             st.th.override_active ? "true" : "false", (unsigned long)st.th.override_remaining_s, when);
+             st.th.override_active ? "true" : "false", (unsigned long)st.th.override_remaining_s,
+             (int)st.th.mode, st.th.off ? "true" : "false", st.th.frost ? "true" : "false", when);
     return send_json(req, buf);
 }
 
@@ -500,7 +536,7 @@ esp_err_t ControlServer::override_handler(httpd_req_t *req)
 esp_err_t ControlServer::override_clear_handler(httpd_req_t *req)
 {
     server_from_req(req)->override_clear();
-    return httpd_resp_sendstr(req, "Schedule resumed");
+    return httpd_resp_sendstr(req, "Temporary set point cancelled");
 }
 
 esp_err_t ControlServer::sched_get_handler(httpd_req_t *req)
@@ -621,6 +657,47 @@ esp_err_t ControlServer::sensor_post_handler(httpd_req_t *req)
         return ESP_FAIL;
     }
     return httpd_resp_sendstr(req, "Primary sensor saved");
+}
+
+esp_err_t ControlServer::mode_post_handler(httpd_req_t *req)
+{
+    cJSON *root = recv_json(req);
+    if (!root)
+        return ESP_FAIL;
+
+    uint8_t mode;
+    bool    ok = get_int(root, "mode", Thermostat::NUM_MODES - 1, &mode);
+    cJSON_Delete(root);
+    if (!ok)
+        return bad_request(req, "Unknown mode");
+
+    if (!server_from_req(req)->mode_set((Thermostat::Mode)mode))
+    {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Mode selected but could not be stored");
+        return ESP_FAIL;
+    }
+    return httpd_resp_sendstr(req, "Mode saved");
+}
+
+esp_err_t ControlServer::frost_post_handler(httpd_req_t *req)
+{
+    cJSON *root = recv_json(req);
+    if (!root)
+        return ESP_FAIL;
+
+    const cJSON *on    = cJSON_GetObjectItem(root, "on");
+    bool         ok    = cJSON_IsBool(on);
+    bool         value = cJSON_IsTrue(on);
+    cJSON_Delete(root);
+    if (!ok)
+        return bad_request(req, "Frost protection must be on or off");
+
+    if (!server_from_req(req)->frost_set(value))
+    {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Frost protection set but could not be stored");
+        return ESP_FAIL;
+    }
+    return httpd_resp_sendstr(req, "Saved");
 }
 
 esp_err_t ControlServer::log_handler(httpd_req_t *req)

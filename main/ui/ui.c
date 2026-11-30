@@ -163,7 +163,7 @@ static void handle_knob(void* event)
     if ((knob_event_t)(uintptr_t)event == KNOB_LEFT)
     {
         if (HF_ui_screen_id == 1) {
-            ui_homescreen_request_adjust(+0.5f);
+            ui_homescreen_input();
         } else if (HF_ui_screen_id == 5) {
             ui_menu_knob(+1);
         } else if (HF_ui_screen_id == 2) {
@@ -176,7 +176,7 @@ static void handle_knob(void* event)
     else if ((knob_event_t)(uintptr_t)event == KNOB_RIGHT)
     {
         if (HF_ui_screen_id == 1) {
-            ui_homescreen_request_adjust(-0.5f);
+            ui_homescreen_input();
         } else if (HF_ui_screen_id == 5) {
             ui_menu_knob(-1);
         } else if (HF_ui_screen_id == 2) {
@@ -208,8 +208,7 @@ static void handle_button(void* event)
         ESP_LOGI(TAG, "BUTTON_PRESS_UP");
         if (HF_ui_screen_id == 1)
         {
-            // Short press on home screen: toggle home/away setpoint
-            ui_homescreen_request_toggle_away();
+            ui_homescreen_input();
         }
         else if (HF_ui_screen_id == 2)
         {

@@ -39,7 +39,7 @@ void WebBase::start()
     config.server_port       = 8080;
     config.max_open_sockets  = 5;
     config.stack_size        = 8192;
-    config.max_uri_handlers  = 24;   // base (4) + system (4) + control (12), with headroom
+    config.max_uri_handlers  = 24;   // base (4) + system (4) + control (14), with headroom
 
     if (httpd_start(&m_server, &config) != ESP_OK)
     {

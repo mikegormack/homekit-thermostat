@@ -1,6 +1,7 @@
 #include "../ui.h"
 #include "ui_menu.h"
 #include "ui_home_fonts.h"
+#include "ui_set_bar.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -21,6 +22,8 @@
  *          row + 1         (
  *          row + 2
  *            hint
+ *
+ * The pages where a temperature is set also have the bar of the home screen, which follows the knob.
  *
  * Everything runs in the LVGL task (see ui.c). The layout fits a round 466 px panel.
  */
@@ -49,48 +52,71 @@
 #define HALO      3    // ring around it, and the gap between them
 #define HALO_GAP  4
 
-#define COL_ICON_OFF 0x686868  // cannot be used now
-#define COL_DISC_OFF 0x282828
-#define COL_HALO_OFF 0x909090
-#define COL_SUMMARY  0xDDDDDD  // below the name
+#define COL_SUMMARY 0xDDDDDD  // below the name
+
+#define MANUAL_SETPOINT 21.0f  // what the manual page starts with
+#define MANUAL_MIN      120
+#define MANUAL_MIN_MAX  (24 * 60)
 
 #define POS_START 335  // position bar, degrees clockwise from 3 o'clock
 #define POS_SPAN  50
+#define POS_SIZE  452
+#define POS_SIZE_BAR 432  // inside the set point bar
 
 typedef enum {
     PAGE_MAIN,
+    PAGE_MANUAL,
+    PAGE_MODE,
     PAGE_SCHEDULE,
     PAGE_WINDOW,
     PAGE_TIMEZONE,
     PAGE_SENSOR,
+    PAGE_FROST,
     PAGE_WIFI,
     PAGE_SETUP,  // Wi-Fi setup: confirm, because it takes the thermostat offline
     PAGE_INFO,
     PAGE_COUNT
 } page_t;
 
-enum { MAIN_RESUME, MAIN_SCHEDULE, MAIN_TIMEZONE, MAIN_SENSOR, MAIN_WIFI, MAIN_SETUP, MAIN_INFO, MAIN_COUNT };
+enum {
+    MAIN_MANUAL,
+    MAIN_MODE,
+    MAIN_SCHEDULE,
+    MAIN_TIMEZONE,
+    MAIN_SENSOR,
+    MAIN_FROST,
+    MAIN_WIFI,
+    MAIN_SETUP,
+    MAIN_INFO,
+    MAIN_COUNT
+};
+enum { MAN_SETPOINT, MAN_TIME, MAN_START, MAN_STOP, MAN_COUNT };  // stop: only while it is active
+enum { FROST_OFF, FROST_ON, FROST_COUNT };
 enum { WIN_ENABLED, WIN_START, WIN_END, WIN_SETPOINT, WIN_SAVE, WIN_COUNT };
 enum { SETUP_CANCEL, SETUP_START, SETUP_COUNT };
 
 typedef enum { EDIT_NONE, EDIT_FIRST, EDIT_SECOND } edit_t;  // second: the minutes
 
 static const page_t s_parent[PAGE_COUNT] = {
-    [PAGE_MAIN] = PAGE_MAIN, [PAGE_SCHEDULE] = PAGE_MAIN, [PAGE_WINDOW] = PAGE_SCHEDULE, [PAGE_TIMEZONE] = PAGE_MAIN,
-    [PAGE_SENSOR] = PAGE_MAIN, [PAGE_WIFI] = PAGE_MAIN, [PAGE_SETUP] = PAGE_MAIN, [PAGE_INFO] = PAGE_MAIN,
+    [PAGE_MAIN] = PAGE_MAIN, [PAGE_MANUAL] = PAGE_MAIN, [PAGE_MODE] = PAGE_MAIN, [PAGE_SCHEDULE] = PAGE_MAIN,
+    [PAGE_WINDOW] = PAGE_SCHEDULE, [PAGE_TIMEZONE] = PAGE_MAIN, [PAGE_SENSOR] = PAGE_MAIN, [PAGE_FROST] = PAGE_MAIN,
+    [PAGE_WIFI] = PAGE_MAIN, [PAGE_SETUP] = PAGE_MAIN, [PAGE_INFO] = PAGE_MAIN,
 };
 static const char *const s_days[UI_MENU_DAYS]  = {"Mon-Fri", "Sat-Sun"};
 static const char *const s_sensors[UI_SENSORS] = {"Ambient", "Floor"};
+static const char *const s_modes[UI_MODES]     = {"Schedule", "Away", "Off"};
 
 // name: lighter, to be readable on black
 static const struct {
     const char *icon;
     uint32_t    disc, name;
 } s_items[MAIN_COUNT] = {
-    [MAIN_RESUME]   = {UI_ICON_MENU_RESUME, 0xE06C00, 0xFFA040},
+    [MAIN_MANUAL]   = {UI_ICON_MENU_MANUAL, 0xE06C00, 0xFFA040},
+    [MAIN_MODE]     = {UI_ICON_MENU_MODE, 0x6E8C00, 0xB4D335},
     [MAIN_SCHEDULE] = {UI_ICON_MENU_SCHEDULE, 0x8B5CF6, 0xB79CFF},
     [MAIN_TIMEZONE] = {UI_ICON_MENU_TIMEZONE, 0x2478E8, 0x6FB1FF},
     [MAIN_SENSOR]   = {UI_ICON_MENU_SENSOR, 0xE53935, 0xFF7B72},
+    [MAIN_FROST]    = {UI_ICON_MENU_FROST, 0x2E9BD6, 0x8AD4FF},
     [MAIN_WIFI]     = {UI_ICON_MENU_WIFI, 0x1E9648, 0x5AD685},
     [MAIN_SETUP]    = {UI_ICON_MENU_WIFI_SETUP, 0x008FA0, 0x4DD0E1},
     [MAIN_INFO]     = {UI_ICON_MENU_INFO, 0xD81B78, 0xFF7AB8},
@@ -105,6 +131,7 @@ static lv_obj_t   *s_head  = NULL;  // text pages
 static lv_obj_t   *s_body  = NULL;
 static lv_obj_t   *s_hint  = NULL;
 static lv_obj_t   *s_pos   = NULL;
+static lv_obj_t   *s_bar   = NULL;  // set point
 static lv_obj_t   *s_disc[MAIN_COUNT];  // ring
 static lv_obj_t   *s_icon[MAIN_COUNT];
 static lv_timer_t *s_tick  = NULL;
@@ -118,6 +145,9 @@ static uint32_t s_last_input;
 static int              s_day, s_idx;  // window being edited
 static ui_menu_window_t s_win, s_win_stored, s_win_before;
 static edit_t           s_edit;
+
+static float s_man_setpoint, s_man_setpoint_before;  // manual page
+static int   s_man_min, s_man_min_before;
 
 static bool        s_saving;
 static uint32_t    s_saving_since;
@@ -179,6 +209,12 @@ static bool sensor_reading(int idx, float *temperature)
     return s_cbs.get_reading && s_cbs.get_reading(idx, temperature);
 }
 
+static ui_mode_t mode_now(void)
+{
+    ui_mode_t m = get_status().mode;
+    return m < UI_MODES ? m : UI_MODE_SCHEDULE;
+}
+
 static bool same_window(const ui_menu_window_t *a, const ui_menu_window_t *b)
 {
     return a->enabled == b->enabled && a->start_h == b->start_h && a->start_min == b->start_min &&
@@ -204,6 +240,9 @@ static int row_count(void)
 {
     switch (s_page) {
         case PAGE_MAIN:     return MAIN_COUNT;
+        case PAGE_MANUAL:   return get_status().override_active ? MAN_COUNT : MAN_STOP;
+        case PAGE_MODE:     return UI_MODES;
+        case PAGE_FROST:    return FROST_COUNT;
         case PAGE_SCHEDULE: return UI_MENU_DAYS * UI_MENU_WINDOWS;
         case PAGE_WINDOW:   return WIN_COUNT;
         case PAGE_TIMEZONE: return timezone_rows();
@@ -217,6 +256,9 @@ static void title_text(char *buf, size_t len)
 {
     switch (s_page) {
         case PAGE_MAIN:     snprintf(buf, len, "Settings"); break;
+        case PAGE_MANUAL:   snprintf(buf, len, "Manual"); break;
+        case PAGE_MODE:     snprintf(buf, len, "Mode"); break;
+        case PAGE_FROST:    snprintf(buf, len, "Frost protection"); break;
         case PAGE_SCHEDULE: snprintf(buf, len, "Schedule"); break;
         case PAGE_WINDOW:   snprintf(buf, len, "%s %d", s_days[s_day], s_idx + 1); break;
         case PAGE_TIMEZONE: snprintf(buf, len, "Timezone"); break;
@@ -235,16 +277,57 @@ static void time_text(char *buf, size_t len, const char *name, int h, int min, e
              edit == EDIT_SECOND ? EDIT_CLOSE : "");
 }
 
+static void duration_text(char *buf, size_t len, unsigned min)
+{
+    if (min < 60)
+        snprintf(buf, len, "%u min", min);
+    else if (min % 60)
+        snprintf(buf, len, "%u h %u min", min / 60, min % 60);
+    else
+        snprintf(buf, len, "%u h", min / 60);
+}
+
+// What is active: "22.5°C for 1 h 45 min"
+static void manual_text(char *buf, size_t len, const ui_menu_status_t *st)
+{
+    char left[32];
+    duration_text(left, sizeof(left), (unsigned)((st->override_remaining_s + 59) / 60));
+    snprintf(buf, len, "%.1f" DEG_C " for %s", st->setpoint, left);
+}
+
 static void row_text(int i, char *buf, size_t len)
 {
-    static const char *const main_rows[MAIN_COUNT] = {"Resume schedule", "Schedule",   "Timezone", "Primary sensor",
-                                                      "WiFi status",     "WiFi setup", "Info"};
+    static const char *const main_rows[MAIN_COUNT] = {
+        [MAIN_MANUAL] = "Manual",         [MAIN_MODE] = "Mode",              [MAIN_SCHEDULE] = "Schedule",
+        [MAIN_TIMEZONE] = "Timezone",     [MAIN_SENSOR] = "Primary sensor",  [MAIN_FROST] = "Frost protection",
+        [MAIN_WIFI] = "WiFi status",      [MAIN_SETUP] = "WiFi setup",       [MAIN_INFO] = "Info",
+    };
     edit_t edit = (i == s_sel[s_page]) ? s_edit : EDIT_NONE;
 
     buf[0] = '\0';
     switch (s_page) {
         case PAGE_MAIN:
             snprintf(buf, len, "%s", main_rows[i]);
+            break;
+        case PAGE_MANUAL: {
+            const char *open = edit ? EDIT_OPEN : "", *close = edit ? EDIT_CLOSE : "";
+            char        time[32];
+            duration_text(time, sizeof(time), (unsigned)s_man_min);
+            if (i == MAN_SETPOINT)
+                snprintf(buf, len, "Set to  %s%.1f%s" DEG_C, open, s_man_setpoint, close);
+            else if (i == MAN_TIME)
+                snprintf(buf, len, "For  %s%s%s", open, time, close);
+            else if (i == MAN_START)
+                snprintf(buf, len, "%s", get_status().override_active ? "Change" : "Start");
+            else
+                snprintf(buf, len, "Stop");
+            break;
+        }
+        case PAGE_MODE:
+            snprintf(buf, len, "%s", s_modes[i]);
+            break;
+        case PAGE_FROST:
+            snprintf(buf, len, "%s", i == FROST_ON ? "On" : "Off");
             break;
         case PAGE_SCHEDULE:
             snprintf(buf, len, "%s %d", s_days[i / UI_MENU_WINDOWS], i % UI_MENU_WINDOWS + 1);
@@ -283,15 +366,6 @@ static void row_text(int i, char *buf, size_t len)
     }
 }
 
-static void duration_text(char *buf, size_t len, uint32_t s)
-{
-    unsigned min = (unsigned)((s + 59) / 60);
-    if (min >= 60)
-        snprintf(buf, len, "%u h %u min", min / 60, min % 60);
-    else
-        snprintf(buf, len, "%u min", min);
-}
-
 // Line below the selected row
 static void value_text(char *buf, size_t len)
 {
@@ -300,15 +374,16 @@ static void value_text(char *buf, size_t len)
     buf[0] = '\0';
     switch (s_page) {
         case PAGE_MAIN:
-            if (sel == MAIN_RESUME) {
+            if (sel == MAIN_MANUAL) {
                 ui_menu_status_t st = get_status();
-                if (st.override_active) {
-                    char left[32];
-                    duration_text(left, sizeof(left), st.override_remaining_s);
-                    snprintf(buf, len, "%.1f" DEG_C " for %s", st.setpoint, left);
-                } else {
-                    snprintf(buf, len, "No temporary set point");
-                }
+                if (st.override_active)
+                    manual_text(buf, len, &st);
+                else
+                    snprintf(buf, len, "Not active");
+            } else if (sel == MAIN_MODE) {
+                snprintf(buf, len, "%s", s_modes[mode_now()]);
+            } else if (sel == MAIN_FROST) {
+                snprintf(buf, len, "%s", get_status().frost ? "On" : "Off");
             } else if (sel == MAIN_SCHEDULE) {
                 int on = 0;
                 for (int d = 0; d < UI_MENU_DAYS; d++)
@@ -326,6 +401,35 @@ static void value_text(char *buf, size_t len)
                 snprintf(buf, len, "%s", get_wifi().connected ? "Change the network" : "Connect to a network");
             }
             break;
+        case PAGE_MANUAL: {
+            static const char *const then[UI_MODES] = {"then back to the schedule", "then away again", "then off again"};
+            ui_menu_status_t         st             = get_status();
+            if (sel == MAN_START)
+                snprintf(buf, len, "%s", then[mode_now()]);
+            else if (sel == MAN_STOP)
+                manual_text(buf, len, &st);
+            break;
+        }
+        case PAGE_MODE: {
+            const char *used = sel == (int)mode_now() ? "In use, " : "";
+            if (sel == UI_MODE_SCHEDULE)
+                snprintf(buf, len, "%sfollows the heating times", used);
+            else if (sel == UI_MODE_AWAY)
+                snprintf(buf, len, "%sset to %.1f" DEG_C, used, UI_MENU_AWAY_SETPOINT);
+            else if (get_status().frost)
+                snprintf(buf, len, "%sfrost protection %.1f" DEG_C, used, UI_MENU_FROST_SETPOINT);
+            else
+                snprintf(buf, len, "%sno frost protection", used);
+            break;
+        }
+        case PAGE_FROST: {
+            const char *used = (sel == FROST_ON) == get_status().frost ? "In use, " : "";
+            if (sel == FROST_ON)
+                snprintf(buf, len, "%swhen off: set to %.1f" DEG_C, used, UI_MENU_FROST_SETPOINT);
+            else
+                snprintf(buf, len, "%swhen off: never heats", used);
+            break;
+        }
         case PAGE_SCHEDULE: {
             ui_menu_window_t w = get_window(sel / UI_MENU_WINDOWS, sel % UI_MENU_WINDOWS);
             if (w.enabled)
@@ -364,15 +468,8 @@ static void value_text(char *buf, size_t len)
     }
 }
 
-static bool main_off(int item)
-{
-    return item == MAIN_RESUME && !get_status().override_active;
-}
-
 static bool row_off(void)
 {
-    if (s_page == PAGE_MAIN)
-        return main_off(s_sel[s_page]);
     if (s_page == PAGE_WINDOW && s_sel[s_page] == WIN_SAVE)
         return window_empty(&s_win);
     return false;
@@ -384,7 +481,13 @@ static const char *hint_text(void)
 
     switch (s_page) {
         case PAGE_MAIN:
-            return row_off() ? "Hold to go home" : "Press to select\nHold to go home";
+            return "Press to select\nHold to go home";
+        case PAGE_MANUAL:
+            if (s_edit != EDIT_NONE)
+                return sel == MAN_SETPOINT ? "Turn to change\nPress for the time" : "Turn to change\nPress when done";
+            if (sel == MAN_START)
+                return get_status().override_active ? "Press to change\nHold to go back" : "Press to start\nHold to go back";
+            return sel == MAN_STOP ? "Press to stop\nHold to go back" : "Press to change\nHold to go back";
         case PAGE_WINDOW:
             if (s_edit == EDIT_FIRST && sel != WIN_SETPOINT)
                 return "Turn to set the hour\nPress for minutes";
@@ -483,6 +586,18 @@ static void set_color(lv_obj_t *label, uint32_t color)
         lv_obj_set_style_text_color(label, c, 0);
 }
 
+static void draw_bar(void)
+{
+    bool show = s_page == PAGE_MANUAL || s_page == PAGE_WINDOW;
+
+    if (show == lv_obj_has_flag(s_bar, LV_OBJ_FLAG_HIDDEN)) {
+        (show ? lv_obj_clear_flag : lv_obj_add_flag)(s_bar, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_size(s_pos, show ? POS_SIZE_BAR : POS_SIZE, show ? POS_SIZE_BAR : POS_SIZE);
+    }
+    if (show)
+        ui_set_bar_show(s_bar, s_page == PAGE_MANUAL ? s_man_setpoint : s_win.setpoint, false);
+}
+
 static void draw_position(int n)
 {
     static int shown_start = -1, shown_len = -1;  // setting it again would redraw all of it, even if unchanged
@@ -527,17 +642,17 @@ static void draw_ring(bool show)
         return;
 
     for (int i = 0; i < MAIN_COUNT; i++) {
-        bool    sel = i == s_sel[PAGE_MAIN], off = main_off(i);
-        uint8_t look = 1 + sel + 2 * off;
+        bool    sel  = i == s_sel[PAGE_MAIN];
+        uint8_t look = 1 + sel;
         if (look == shown[i])
             continue;  // setting it again would redraw it
         shown[i] = look;
         lv_obj_set_size(s_disc[i], sel ? DISC_SEL : DISC_SIZE, sel ? DISC_SEL : DISC_SIZE);
-        lv_obj_set_style_bg_color(s_disc[i], lv_color_hex(off ? COL_DISC_OFF : s_items[i].disc), 0);
+        lv_obj_set_style_bg_color(s_disc[i], lv_color_hex(s_items[i].disc), 0);
         lv_obj_set_style_outline_width(s_disc[i], sel ? HALO : 0, 0);
-        lv_obj_set_style_outline_color(s_disc[i], lv_color_hex(off ? COL_HALO_OFF : 0xFFFFFF), 0);
+        lv_obj_set_style_outline_color(s_disc[i], lv_color_white(), 0);
         lv_obj_set_style_text_font(s_icon[i], sel ? &ui_font_menu : &ui_font_menu_small, 0);
-        set_color(s_icon[i], off ? COL_ICON_OFF : 0xFFFFFF);
+        set_color(s_icon[i], 0xFFFFFF);
     }
 }
 
@@ -547,6 +662,9 @@ static void render(void)
     bool ring = s_page == PAGE_MAIN;
     bool list = is_list(s_page);
     int  n    = list ? row_count() : 0;
+
+    if (s_page == PAGE_MANUAL && s_sel[PAGE_MANUAL] >= n)
+        s_sel[PAGE_MANUAL] = MAN_START;  // it ran out: there is nothing to stop any more
 
     draw_ring(ring);
     lv_obj_set_y(s_title, ring ? 162 : 36);
@@ -573,6 +691,7 @@ static void render(void)
     set_text(s_value, buf);
     set_color(s_value, ring ? COL_SUMMARY : COL_VALUE);
     draw_position(ring ? 0 : n);
+    draw_bar();
 
     char     head[32] = "";
     uint32_t color    = 0xFFFFFF;
@@ -615,6 +734,9 @@ void ui_menu_screen_init(void)
     lv_obj_set_style_bg_color(ui_menu, lv_color_black(), 0);
     lv_obj_clear_flag(ui_menu, LV_OBJ_FLAG_SCROLLABLE);
 
+    s_bar = ui_set_bar_create(ui_menu);
+    lv_obj_add_flag(s_bar, LV_OBJ_FLAG_HIDDEN);
+
     s_title  = add_label(FONT_SMALL, COL_TITLE, 240, LV_ALIGN_TOP_MID, 36);
     s_row[0] = add_label(FONT_SMALL, 0x808080, 340, LV_ALIGN_CENTER, -122);
     s_row[1] = add_label(&lv_font_montserrat_26, 0xA0A0A0, 390, LV_ALIGN_CENTER, -76);
@@ -643,7 +765,7 @@ void ui_menu_screen_init(void)
     }
 
     s_pos = lv_arc_create(ui_menu);
-    lv_obj_set_size(s_pos, 452, 452);
+    lv_obj_set_size(s_pos, POS_SIZE, POS_SIZE);
     lv_obj_center(s_pos);
     lv_obj_remove_style(s_pos, NULL, LV_PART_KNOB);
     lv_obj_clear_flag(s_pos, LV_OBJ_FLAG_CLICKABLE);
@@ -759,11 +881,27 @@ static float step_setpoint(float sp, int step)
     return sp;
 }
 
+// Half hours, from 4 h on whole ones. What is left of an override can be in between.
+static int step_duration(int min, int step)
+{
+    if (step > 0)
+        min = min < 240 ? (min / 30 + 1) * 30 : (min / 60 + 1) * 60;
+    else
+        min = min <= 240 ? ((min + 29) / 30 - 1) * 30 : ((min + 59) / 60 - 1) * 60;
+    if (min < 30) min = 30;
+    return min > MANUAL_MIN_MAX ? MANUAL_MIN_MAX : min;
+}
+
 void ui_menu_knob(int step)
 {
     if (!input())
         return;
-    if (s_edit != EDIT_NONE) {
+    if (s_edit != EDIT_NONE && s_page == PAGE_MANUAL) {
+        if (s_sel[s_page] == MAN_SETPOINT)
+            s_man_setpoint = step_setpoint(s_man_setpoint, step);
+        else
+            s_man_min = step_duration(s_man_min, step);
+    } else if (s_edit != EDIT_NONE) {
         bool minutes = s_edit == EDIT_SECOND;
         switch (s_sel[s_page]) {
             case WIN_START:
@@ -790,14 +928,71 @@ void ui_menu_knob(int step)
     render();
 }
 
+static void edit_manual(int row)
+{
+    s_sel[PAGE_MANUAL]    = row;
+    s_edit                = EDIT_FIRST;
+    s_man_setpoint_before = s_man_setpoint;
+    s_man_min_before      = s_man_min;
+}
+
+static void open_manual(void)
+{
+    ui_menu_status_t st = get_status();
+
+    if (st.override_active) {
+        s_man_setpoint = st.setpoint;
+        s_man_min      = (int)((st.override_remaining_s + 59) / 60);
+        if (s_man_min < 1) s_man_min = 1;
+        if (s_man_min > MANUAL_MIN_MAX) s_man_min = MANUAL_MIN_MAX;
+        open_page(PAGE_MANUAL, MAN_STOP);
+    } else {
+        s_man_setpoint = st.mode == UI_MODE_SCHEDULE && !st.away ? st.setpoint : MANUAL_SETPOINT;
+        s_man_min      = MANUAL_MIN;
+        open_page(PAGE_MANUAL, MAN_SETPOINT);
+        edit_manual(MAN_SETPOINT);
+    }
+}
+
+// One press after the other: the temperature, the time, start
+static void press_manual(void)
+{
+    bool editing = s_edit != EDIT_NONE;
+
+    switch (s_sel[PAGE_MANUAL]) {
+        case MAN_SETPOINT:
+            edit_manual(editing ? MAN_TIME : MAN_SETPOINT);
+            return;
+        case MAN_TIME:
+            if (editing) {
+                s_edit             = EDIT_NONE;
+                s_sel[PAGE_MANUAL] = MAN_START;
+            } else {
+                edit_manual(MAN_TIME);
+            }
+            return;
+        case MAN_START:
+            if (s_cbs.start_manual) s_cbs.start_manual(s_man_setpoint, s_man_min);
+            leave();
+            return;
+        default:
+            if (s_cbs.stop_manual) s_cbs.stop_manual();
+            leave();
+            return;
+    }
+}
+
 static void press_main(void)
 {
     switch (s_sel[PAGE_MAIN]) {
-        case MAIN_RESUME:
-            if (!get_status().override_active)
-                return;
-            if (s_cbs.resume_schedule) s_cbs.resume_schedule();
-            leave();
+        case MAIN_MANUAL:
+            open_manual();
+            return;
+        case MAIN_MODE:
+            open_page(PAGE_MODE, mode_now());
+            return;
+        case MAIN_FROST:
+            open_page(PAGE_FROST, get_status().frost ? FROST_ON : FROST_OFF);
             return;
         case MAIN_SCHEDULE:
             open_page(PAGE_SCHEDULE, 0);
@@ -865,6 +1060,26 @@ void ui_menu_press(void)
         case PAGE_MAIN:
             press_main();
             break;
+        case PAGE_MANUAL:
+            press_manual();
+            break;
+        case PAGE_MODE:
+            // Selecting the one in use ends an override
+            if (sel == (int)mode_now() && !get_status().override_active && !s_not_stored) {
+                s_page = PAGE_MAIN;
+            } else {
+                if (s_cbs.set_mode) s_cbs.set_mode(sel);
+                save_started();
+            }
+            break;
+        case PAGE_FROST:
+            if ((sel == FROST_ON) == get_status().frost && !s_not_stored) {
+                s_page = PAGE_MAIN;
+            } else {
+                if (s_cbs.set_frost) s_cbs.set_frost(sel == FROST_ON);
+                save_started();
+            }
+            break;
         case PAGE_SCHEDULE:
             s_day = sel / UI_MENU_WINDOWS;
             s_idx = sel % UI_MENU_WINDOWS;
@@ -910,7 +1125,12 @@ void ui_menu_hold(void)
     if (!input())
         return;
     if (s_edit != EDIT_NONE) {
-        s_win  = s_win_before;
+        if (s_page == PAGE_MANUAL) {
+            s_man_setpoint = s_man_setpoint_before;
+            s_man_min      = s_man_min_before;
+        } else {
+            s_win = s_win_before;
+        }
         s_edit = EDIT_NONE;
     } else if (s_page == PAGE_MAIN) {
         leave();

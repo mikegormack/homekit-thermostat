@@ -33,6 +33,7 @@
 #include <app_wifi_handler.h>
 #include "ui/screens/ui_wifi_prov.h"
 #include "ui/screens/ui_menu.h"
+#include "ui/screens/ui_set_bar.h"
 #include "ui/ui_dim.h"
 
 #include <thermostat.h>
@@ -527,6 +528,9 @@ static void update_homescreen(const ThermostatControl::Status &st)
     home.override_active      = st.th.override_active;
     home.override_remaining_s = st.th.override_remaining_s;
     home.time_valid           = st.th.time_valid;
+    home.schedule             = st.th.mode == Thermostat::Mode::SCHEDULE;
+    home.off                  = st.th.off;
+    home.frost                = st.th.frost;
     home.wifi_rssi            = wifi.connected ? wifi.rssi : 0;
 
     if (!example_lvgl_lock(500))
@@ -548,12 +552,6 @@ static void thermostat_start(void)
         // TODO: no heating output is defined for this hardware yet. Switch the relay/boiler here.
         ESP_LOGI(TAG, "Heat demand %s", on ? "on" : "off");
     });
-
-    static const ui_homescreen_callbacks_t home_cbs = {
-        .adjust_set_temp = [](float delta) { s_control.request_adjust(LogSrc::KNOB, delta); },
-        .toggle_away     = []() { s_control.request_toggle_away(LogSrc::KNOB); },
-    };
-    ui_homescreen_register_callbacks(&home_cbs);
 
     s_control.on_update = update_homescreen;
     s_control.start(bme280, floor_sensor);
@@ -605,6 +603,13 @@ static void menu_init(void)
     static_assert(UI_SENSOR_FLOOR == (int)ThermostatControl::Sensor::FLOOR);
     static_assert(UI_MENU_MIN_SETPOINT == Thermostat::MIN_SETPOINT && UI_MENU_MAX_SETPOINT == Thermostat::MAX_SETPOINT);
 
+    static_assert(UI_SET_BAR_MIN == Thermostat::MIN_SETPOINT && UI_SET_BAR_MAX == Thermostat::MAX_SETPOINT);
+    static_assert(UI_MODES == Thermostat::NUM_MODES);
+    static_assert(UI_MODE_SCHEDULE == (int)Thermostat::Mode::SCHEDULE && UI_MODE_AWAY == (int)Thermostat::Mode::AWAY &&
+                  UI_MODE_OFF == (int)Thermostat::Mode::OFF);
+    static_assert(UI_MENU_AWAY_SETPOINT == Thermostat::AWAY_SETPOINT);
+    static_assert(UI_MENU_FROST_SETPOINT == Thermostat::FROST_SETPOINT);
+
     static const ui_menu_callbacks_t menu_cbs = {
         .get_status =
             [](ui_menu_status_t *out) {
@@ -612,8 +617,15 @@ static void menu_init(void)
                 out->override_active      = st.override_active;
                 out->override_remaining_s = st.override_remaining_s;
                 out->setpoint             = st.setpoint;
+                out->away                 = st.away;
+                out->mode                 = (ui_mode_t)st.mode;
+                out->frost                = st.frost;
             },
-        .resume_schedule = []() { s_control.request_clear(LogSrc::KNOB); },
+        .start_manual =
+            [](float setpoint, int minutes) { s_control.request_override(LogSrc::KNOB, setpoint, minutes / 60.0f); },
+        .stop_manual = []() { s_control.request_clear(LogSrc::KNOB); },
+        .set_mode    = [](int mode) { s_control.request_mode(LogSrc::KNOB, (Thermostat::Mode)mode); },
+        .set_frost   = [](bool on) { s_control.request_frost(LogSrc::KNOB, on); },
         .get_window =
             [](int day, int idx, ui_menu_window_t *out) {
                 Thermostat::TimeWindow w = s_thermostat.get_window((Thermostat::DayType)day, idx);
@@ -694,6 +706,16 @@ static void web_start(void)
     };
     s_control_server.sensor_set = [](int idx) {
         bool saved = s_control.set_primary(LogSrc::WEB, (ThermostatControl::Sensor)idx);
+        s_control.request_refresh();
+        return saved;
+    };
+    s_control_server.mode_set = [](Thermostat::Mode mode) {
+        bool saved = s_control.set_mode(LogSrc::WEB, mode);
+        s_control.request_refresh();
+        return saved;
+    };
+    s_control_server.frost_set = [](bool on) {
+        bool saved = s_control.set_frost(LogSrc::WEB, on);
         s_control.request_refresh();
         return saved;
     };

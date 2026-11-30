@@ -11,11 +11,16 @@ class Thermostat {
 public:
     static constexpr float HYSTERESIS    = 0.5f;
     static constexpr float AWAY_SETPOINT = 7.0f;  // frost protection outside home windows
+    static constexpr float FROST_SETPOINT = 7.0f;  // frost protection while the thermostat is off
     static constexpr float MIN_SETPOINT  = 5.0f;
     static constexpr float MAX_SETPOINT  = 35.0f;
     static constexpr int   MAX_WINDOWS   = 2;
 
     enum class DayType : uint8_t { WEEKDAY = 0, WEEKEND = 1 };
+
+    // What applies while there is no override. Stored in NVS and in the event log: do not renumber
+    enum class Mode : uint8_t { SCHEDULE = 0, AWAY = 1, OFF = 2 };
+    static constexpr int NUM_MODES = 3;
 
     // Stored as NVS blob — do not reorder fields between firmware versions
     struct TimeWindow {
@@ -36,6 +41,9 @@ public:
         uint32_t override_remaining_s;
         float    setpoint;
         bool     time_valid;  // the clock has been set; until then the schedule is not used
+        Mode     mode;
+        bool     frost;       // setting: frost protection while off
+        bool     off;         // off now, so without frost protection the set point has no effect
     };
 
     using HeatingCb = std::function<void(bool heating_on)>;
@@ -60,10 +68,14 @@ public:
     void       set_window(DayType day, int idx, const TimeWindow &w);
     TimeWindow get_window(DayType day, int idx) const;
 
-    // Manually force home mode with a specific setpoint for the given number of hours.
-    // Overrides the schedule until the duration expires or clear_override() is called.
-    // away = true makes it an away period instead. The set point is limited to MIN..MAX_SETPOINT.
-    void set_override(float setpoint, float hours, bool away = false);
+    // Takes effect with the next update(). set_mode() ends an override: "off" has to mean off.
+    void set_mode(Mode mode);
+    void set_frost(bool on);
+
+    // Manually force home mode with a specific setpoint for the given number of hours, whatever the mode is
+    // (also if it is off). Ends when the duration expires or with clear_override() or set_mode().
+    // The set point is limited to MIN..MAX_SETPOINT.
+    void set_override(float setpoint, float hours);
     void clear_override();
     bool is_override_active() const;
 
@@ -84,9 +96,11 @@ private:
 
     int64_t m_override_until;   // esp_timer time (us), unaffected by clock changes; 0 = no override
     float   m_override_setpoint;
-    bool    m_override_away;
+
+    Mode m_mode;
+    bool m_frost;
 
     bool  evaluate(const float *temp);
-    float resolve_setpoint(int hour, int minute, int wday, bool time_valid, bool &out_away) const;
+    float resolve_setpoint(int hour, int minute, int wday, bool time_valid, bool &out_away, bool &out_heat) const;
     bool  window_active(const TimeWindow &w, int h, int min, bool from_yesterday) const;
 };

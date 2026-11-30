@@ -18,8 +18,8 @@ enum class LogEvt : uint8_t {
     HEAT_OFF       = 0x02,  // the same; NO_READING if there is none
     OVERRIDE_SET   = 0x03,  // value = set point, 0.1 degC
     OVERRIDE_CLEAR = 0x04,
-    OVERRIDE_END   = 0x05,  // override ran out, back to the schedule
-    MODE_HOME      = 0x06,
+    OVERRIDE_END   = 0x05,  // override ran out, back to the mode
+    MODE_HOME      = 0x06,  // by the schedule
     MODE_AWAY      = 0x07,
     SCHED_SAVED    = 0x08,
     SENSOR_FAULT   = 0x09,  // no usable reading from the primary sensor (value), heating forced off
@@ -28,6 +28,8 @@ enum class LogEvt : uint8_t {
     SENSOR_OK      = 0x0C,  // value = ThermostatControl::Sensor
     TIMEZONE       = 0x0D,  // value = timezone index
     SENSOR_SELECT  = 0x0E,  // primary sensor selected; value = ThermostatControl::Sensor
+    MODE_SELECT    = 0x0F,  // value = Thermostat::Mode
+    FROST_SELECT   = 0x10,  // frost protection while off; value = 0 or 1
 };
 
 class EventLog

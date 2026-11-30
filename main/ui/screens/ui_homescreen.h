@@ -20,22 +20,18 @@ typedef struct {
     bool     override_active;
     uint32_t override_remaining_s;
     bool     time_valid;   /* false: the clock is not set, so the schedule is not used */
+    bool     schedule;     /* the mode is to follow the schedule (when there is no override) */
+    bool     off;          /* the thermostat is off */
+    bool     frost;        /* setting: frost protection while off */
     int      wifi_rssi;    /* 0: not connected */
 } ui_homescreen_status_t;
 
 /* Call while holding the LVGL mutex. Only redraws what changed. */
 void ui_homescreen_update(const ui_homescreen_status_t *st);
 
-/* Knob and button on the home screen. Called in the LVGL task with the LVGL mutex held: the callbacks
-   must only pass the request on. The application updates the screen. */
-typedef struct {
-    void (*adjust_set_temp)(float delta);
-    void (*toggle_away)(void);
-} ui_homescreen_callbacks_t;
-
-void ui_homescreen_register_callbacks(const ui_homescreen_callbacks_t *cbs);
-void ui_homescreen_request_adjust(float delta);
-void ui_homescreen_request_toggle_away(void);
+/* The knob was turned or the button pressed. Neither changes anything here, as that happens too easily by
+   accident: for a moment the screen says how to open the menu. */
+void ui_homescreen_input(void);
 
 #ifdef __cplusplus
 }

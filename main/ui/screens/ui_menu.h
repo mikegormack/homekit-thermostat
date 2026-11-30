@@ -16,13 +16,25 @@ extern "C" {
 #define UI_MENU_WINDOWS      2
 #define UI_MENU_MIN_SETPOINT 5.0f
 #define UI_MENU_MAX_SETPOINT 35.0f
+#define UI_MENU_AWAY_SETPOINT  7.0f
+#define UI_MENU_FROST_SETPOINT 7.0f
 
 extern lv_obj_t *ui_menu;
 
+typedef enum {
+    UI_MODE_SCHEDULE = 0,
+    UI_MODE_AWAY,
+    UI_MODE_OFF,
+    UI_MODES
+} ui_mode_t;
+
 typedef struct {
-    bool     override_active;
-    uint32_t override_remaining_s;
-    float    setpoint;
+    bool      override_active;
+    uint32_t  override_remaining_s;
+    float     setpoint;
+    bool      away;
+    ui_mode_t mode;   // applies when there is no override
+    bool      frost;  // frost protection while off
 } ui_menu_status_t;
 
 typedef struct {
@@ -56,7 +68,10 @@ typedef enum {
 // passed on, and save_state tells how the last one that is saved went.
 typedef struct {
     void (*get_status)(ui_menu_status_t *out);
-    void (*resume_schedule)(void);
+    void (*start_manual)(float setpoint, int minutes);
+    void (*stop_manual)(void);
+    void (*set_mode)(int mode);  // ui_mode_t
+    void (*set_frost)(bool on);
     void (*get_window)(int day, int idx, ui_menu_window_t *out);
     void (*save_window)(int day, int idx, const ui_menu_window_t *w);
     int (*timezone_count)(void);

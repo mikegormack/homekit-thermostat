@@ -22,8 +22,6 @@ class ThermostatControl
 public:
     static constexpr int   SAMPLE_MS           = 5000;
     static constexpr int   MAX_SENSOR_FAILURES = 3;      // consecutive, then heating is forced off
-    static constexpr float KNOB_OVERRIDE_HOURS = 2.0f;
-    static constexpr float HOME_SETPOINT       = 21.0f;  // used when the button forces "home"
 
     // Stored in NVS and in the event log: do not renumber
     enum class Sensor : uint8_t { AMBIENT = 0, FLOOR = 1 };
@@ -52,7 +50,7 @@ public:
 
     ThermostatControl(Thermostat &th, EventLog &log);
 
-    void   load();  // selected sensor, call once after nvs_flash_init()
+    void   load();  // selected sensor, mode and frost protection; call once after nvs_flash_init()
     void   start(bme280_handle_t ambient, floor_sensor_handle_t floor);  // null: there is no such sensor
     Status status() const;
 
@@ -61,10 +59,13 @@ public:
     Sensor primary() const { return m_primary; }
     bool   set_primary(LogSrc src, Sensor sensor);
 
+    // The same for the mode and for frost protection while off. A new mode ends an override, also one that
+    // was requested before it and is still waiting in the queue.
+    bool set_mode(LogSrc src, Thermostat::Mode mode);
+    bool set_frost(LogSrc src, bool on);
+
     // Requests, safe from any task (not from an ISR). Dropped if the queue is full.
     void request_override(LogSrc src, float setpoint, float hours);
-    void request_adjust(LogSrc src, float delta);
-    void request_toggle_away(LogSrc src);
     void request_clear(LogSrc src);
     void request_refresh();  // re-evaluate now, e.g. after the schedule or timezone changed
 
@@ -74,10 +75,12 @@ public:
     void      request_window(LogSrc src, int day, int idx, const Thermostat::TimeWindow &w);
     void      request_timezone(LogSrc src, int idx);
     void      request_primary(LogSrc src, Sensor sensor);
+    void      request_mode(LogSrc src, Thermostat::Mode mode);
+    void      request_frost(LogSrc src, bool on);
     SaveState save_state() const { return m_save_state; }
 
 private:
-    enum class Cmd : uint8_t { OVERRIDE, ADJUST, TOGGLE_AWAY, CLEAR, REFRESH, WINDOW, TIMEZONE, PRIMARY };
+    enum class Cmd : uint8_t { OVERRIDE, CLEAR, REFRESH, WINDOW, TIMEZONE, PRIMARY, MODE, FROST };
     struct Request
     {
         Cmd                    cmd;
@@ -87,6 +90,7 @@ private:
         uint8_t                day    = 0;
         uint8_t                idx    = 0;
         Thermostat::TimeWindow window = {};
+        uint32_t               order  = 0;  // m_mode_changes when it was made
     };
 
     Thermostat           &m_th;
@@ -95,21 +99,20 @@ private:
     floor_sensor_handle_t m_floor   = nullptr;
     QueueHandle_t         m_queue;
     SemaphoreHandle_t     m_mutex;       // guards m_status
-    SemaphoreHandle_t     m_save_mutex;  // one set_primary() at a time
+    SemaphoreHandle_t     m_save_mutex;  // one change of a stored setting, or of the override, at a time
     Status                m_status;
 
     std::atomic<SaveState> m_save_state{SaveState::OK};
     std::atomic<Sensor>    m_primary{Sensor::AMBIENT};
+    std::atomic<uint32_t>  m_mode_changes{0};  // requested
 
     int        m_failures[NUM_SENSORS] = {};  // consecutive
     bool       m_fault_logged   = false;  // of the primary sensor
-    bool       m_adjust_pending = false;  // knob moved: log once it has been still for a moment
-    LogSrc     m_adjust_src     = LogSrc::KNOB;
-    TickType_t m_adjust_tick    = 0;
 
     static void task_entry(void *arg);
     void        run();
     bool        send(const Request &r);
+    bool        apply_mode(LogSrc src, Thermostat::Mode mode);
     void        send_save(const Request &r);
     void        handle(const Request &r);
     void        sample(Status &st);

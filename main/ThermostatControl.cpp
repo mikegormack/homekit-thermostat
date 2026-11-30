@@ -9,8 +9,8 @@
 static const char *TAG         = "ThermoCtrl";
 static const char *NVS_NS      = "thermostat";
 static const char *NVS_PRIMARY = "primary";
-
-static constexpr TickType_t ADJUST_LOG_DELAY = pdMS_TO_TICKS(3000);
+static const char *NVS_MODE    = "mode";
+static const char *NVS_FROST   = "frost";
 
 static uint16_t tenths(float v)
 {
@@ -26,30 +26,71 @@ ThermostatControl::ThermostatControl(Thermostat &th, EventLog &log)
 
 void ThermostatControl::load()
 {
-    int32_t      v = (int32_t)Sensor::AMBIENT;
+    int32_t      sensor = (int32_t)Sensor::AMBIENT;
+    int32_t      mode   = (int32_t)Thermostat::Mode::SCHEDULE;
+    int32_t      frost  = 1;
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK)
     {
-        nvs_get_i32(h, NVS_PRIMARY, &v);
+        nvs_get_i32(h, NVS_PRIMARY, &sensor);
+        nvs_get_i32(h, NVS_MODE, &mode);
+        nvs_get_i32(h, NVS_FROST, &frost);
         nvs_close(h);
     }
-    m_primary = v == (int32_t)Sensor::FLOOR ? Sensor::FLOOR : Sensor::AMBIENT;
+    m_primary = sensor == (int32_t)Sensor::FLOOR ? Sensor::FLOOR : Sensor::AMBIENT;
+    if (mode >= 0 && mode < Thermostat::NUM_MODES)
+        m_th.set_mode((Thermostat::Mode)mode);
+    m_th.set_frost(frost != 0);
+}
+
+static bool store(const char *key, int32_t value)
+{
+    bool         ok = false;
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK)
+    {
+        ok = nvs_set_i32(h, key, value) == ESP_OK && nvs_commit(h) == ESP_OK;
+        nvs_close(h);
+    }
+    return ok;
 }
 
 bool ThermostatControl::set_primary(LogSrc src, Sensor sensor)
 {
     xSemaphoreTake(m_save_mutex, portMAX_DELAY);
-    m_primary       = sensor;
-    bool         ok = false;
-    nvs_handle_t h;
-    if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK)
-    {
-        ok = nvs_set_i32(h, NVS_PRIMARY, (int32_t)sensor) == ESP_OK && nvs_commit(h) == ESP_OK;
-        nvs_close(h);
-    }
+    m_primary = sensor;
+    bool ok   = store(NVS_PRIMARY, (int32_t)sensor);
     xSemaphoreGive(m_save_mutex);
 
     m_log.add(src, LogEvt::SENSOR_SELECT, (uint16_t)sensor);
+    return ok;
+}
+
+bool ThermostatControl::apply_mode(LogSrc src, Thermostat::Mode mode)
+{
+    xSemaphoreTake(m_save_mutex, portMAX_DELAY);
+    m_th.set_mode(mode);
+    bool ok = store(NVS_MODE, (int32_t)mode);
+    xSemaphoreGive(m_save_mutex);
+
+    m_log.add(src, LogEvt::MODE_SELECT, (uint16_t)mode);
+    return ok;
+}
+
+bool ThermostatControl::set_mode(LogSrc src, Thermostat::Mode mode)
+{
+    m_mode_changes++;
+    return apply_mode(src, mode);
+}
+
+bool ThermostatControl::set_frost(LogSrc src, bool on)
+{
+    xSemaphoreTake(m_save_mutex, portMAX_DELAY);
+    m_th.set_frost(on);
+    bool ok = store(NVS_FROST, on);
+    xSemaphoreGive(m_save_mutex);
+
+    m_log.add(src, LogEvt::FROST_SELECT, on);
     return ok;
 }
 
@@ -107,19 +148,26 @@ void ThermostatControl::request_primary(LogSrc src, Sensor sensor)
     send_save(r);
 }
 
+void ThermostatControl::request_mode(LogSrc src, Thermostat::Mode mode)
+{
+    Request r = {Cmd::MODE, src};
+    r.idx     = (uint8_t)mode;
+    m_mode_changes++;
+    send_save(r);
+}
+
+void ThermostatControl::request_frost(LogSrc src, bool on)
+{
+    Request r = {Cmd::FROST, src};
+    r.idx     = on;
+    send_save(r);
+}
+
 void ThermostatControl::request_override(LogSrc src, float setpoint, float hours)
 {
-    send({Cmd::OVERRIDE, src, setpoint, hours});
-}
-
-void ThermostatControl::request_adjust(LogSrc src, float delta)
-{
-    send({Cmd::ADJUST, src, delta, 0});
-}
-
-void ThermostatControl::request_toggle_away(LogSrc src)
-{
-    send({Cmd::TOGGLE_AWAY, src, 0, 0});
+    Request r = {Cmd::OVERRIDE, src, setpoint, hours};
+    r.order   = m_mode_changes;
+    send(r);
 }
 
 void ThermostatControl::request_clear(LogSrc src)
@@ -147,14 +195,12 @@ void ThermostatControl::run()
     {
         TickType_t since = xTaskGetTickCount() - last_sample;
         TickType_t wait  = since >= period ? 0 : period - since;
-        if (m_adjust_pending && wait > pdMS_TO_TICKS(500))
-            wait = pdMS_TO_TICKS(500);
 
         Request r;
         if (xQueueReceive(m_queue, &r, wait) == pdTRUE)
         {
             handle(r);
-            while (xQueueReceive(m_queue, &r, 0) == pdTRUE)  // several knob steps: evaluate once
+            while (xQueueReceive(m_queue, &r, 0) == pdTRUE)  // several requests: evaluate once
                 handle(r);
         }
 
@@ -164,52 +210,28 @@ void ThermostatControl::run()
             sample(st);
         }
         evaluate(st);
-
-        if (m_adjust_pending && xTaskGetTickCount() - m_adjust_tick >= ADJUST_LOG_DELAY)
-        {
-            m_adjust_pending = false;
-            m_log.add(m_adjust_src, LogEvt::OVERRIDE_SET, tenths(st.th.setpoint));
-        }
     }
 }
 
 void ThermostatControl::handle(const Request &r)
 {
-    const Thermostat::Status cur = m_th.get_status();
-
     switch (r.cmd)
     {
         case Cmd::OVERRIDE:
-            m_adjust_pending = false;
-            m_th.set_override(r.value, r.hours);
-            m_log.add(r.src, LogEvt::OVERRIDE_SET, tenths(r.value));
-            break;
-
-        case Cmd::ADJUST:
         {
-            // Adjusting an override in progress never shortens it.
-            float hours = KNOB_OVERRIDE_HOURS;
-            if (cur.override_active && cur.override_remaining_s > hours * 3600.0f)
-                hours = cur.override_remaining_s / 3600.0f;
-            m_th.set_override(cur.setpoint + r.value, hours);
-            m_adjust_pending = true;
-            m_adjust_src     = r.src;
-            m_adjust_tick    = xTaskGetTickCount();
+            // Not if the mode has been changed since, e.g. to off on the web page: that came last.
+            xSemaphoreTake(m_save_mutex, portMAX_DELAY);
+            bool valid = r.order == m_mode_changes;
+            if (valid)
+                m_th.set_override(r.value, r.hours);
+            xSemaphoreGive(m_save_mutex);
+            if (valid)
+                m_log.add(r.src, LogEvt::OVERRIDE_SET, tenths(r.value));
             break;
         }
 
-        case Cmd::TOGGLE_AWAY:
-            m_adjust_pending = false;
-            if (cur.away)
-                m_th.set_override(HOME_SETPOINT, KNOB_OVERRIDE_HOURS);
-            else
-                m_th.set_override(Thermostat::AWAY_SETPOINT, KNOB_OVERRIDE_HOURS, true);
-            m_log.add(r.src, cur.away ? LogEvt::MODE_HOME : LogEvt::MODE_AWAY);
-            break;
-
         case Cmd::CLEAR:
-            m_adjust_pending = false;
-            if (cur.override_active)
+            if (m_th.is_override_active())
             {
                 m_th.clear_override();
                 m_log.add(r.src, LogEvt::OVERRIDE_CLEAR);
@@ -238,6 +260,14 @@ void ThermostatControl::handle(const Request &r)
 
         case Cmd::PRIMARY:
             m_save_state = set_primary(r.src, (Sensor)r.idx) ? SaveState::OK : SaveState::FAILED;
+            break;
+
+        case Cmd::MODE:
+            m_save_state = apply_mode(r.src, (Thermostat::Mode)r.idx) ? SaveState::OK : SaveState::FAILED;
+            break;
+
+        case Cmd::FROST:
+            m_save_state = set_frost(r.src, r.idx) ? SaveState::OK : SaveState::FAILED;
             break;
     }
 }
@@ -316,10 +346,10 @@ void ThermostatControl::evaluate(Status &st)
     if (st.th.heating != before.heating)
         m_log.add(LogSrc::SYSTEM, st.th.heating ? LogEvt::HEAT_ON : LogEvt::HEAT_OFF,
                   st.main().ok ? tenths(st.main().temperature) : EventLog::NO_READING);
-    // Schedule transitions only: overrides log their own events, and until the first NTP sync
+    // Schedule transitions only: overrides and modes log their own events, and until the first NTP sync
     // "away" is just the frost protection fallback.
     if (st.th.away != before.away && st.th.time_valid && before.time_valid && !st.th.override_active &&
-        !before.override_active)
+        !before.override_active && st.th.mode == before.mode)
         m_log.add(LogSrc::SCHED, st.th.away ? LogEvt::MODE_AWAY : LogEvt::MODE_HOME);
 
     xSemaphoreTake(m_mutex, portMAX_DELAY);

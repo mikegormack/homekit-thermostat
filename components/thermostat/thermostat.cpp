@@ -14,7 +14,7 @@ static constexpr float  DEFAULT_SETPOINT = 20.0f;
 
 Thermostat::Thermostat()
     : m_away(false), m_heating(false), m_setpoint(AWAY_SETPOINT),
-      m_override_until(0), m_override_setpoint(0.0f), m_override_away(false)
+      m_override_until(0), m_override_setpoint(0.0f), m_mode(Mode::SCHEDULE), m_frost(true)
 {
     memset(m_windows, 0, sizeof(m_windows));
     for (auto &day : m_windows)
@@ -53,16 +53,30 @@ Thermostat::TimeWindow Thermostat::get_window(DayType day, int idx) const
     return w;
 }
 
-void Thermostat::set_override(float setpoint, float hours, bool away)
+void Thermostat::set_mode(Mode mode)
+{
+    xSemaphoreTake(m_mutex, portMAX_DELAY);
+    m_mode           = mode;
+    m_override_until = 0;
+    xSemaphoreGive(m_mutex);
+}
+
+void Thermostat::set_frost(bool on)
+{
+    xSemaphoreTake(m_mutex, portMAX_DELAY);
+    m_frost = on;
+    xSemaphoreGive(m_mutex);
+}
+
+void Thermostat::set_override(float setpoint, float hours)
 {
     if (setpoint < MIN_SETPOINT) setpoint = MIN_SETPOINT;
     if (setpoint > MAX_SETPOINT) setpoint = MAX_SETPOINT;
     xSemaphoreTake(m_mutex, portMAX_DELAY);
     m_override_setpoint = setpoint;
     m_override_until    = esp_timer_get_time() + (int64_t)(hours * 3600.0f) * 1000000;
-    m_override_away     = away;
     m_setpoint          = setpoint;  // visible at once; heating follows on the next update()
-    m_away              = away;
+    m_away              = false;
     xSemaphoreGive(m_mutex);
 }
 
@@ -89,6 +103,9 @@ Thermostat::Status Thermostat::get_status() const
     s.override_remaining_s = left > 0 ? (uint32_t)(left / 1000000) : 0;
     s.setpoint             = m_setpoint;
     s.time_valid           = time(NULL) >= TIME_VALID_AFTER;
+    s.mode                 = m_mode;
+    s.frost                = m_frost;
+    s.off                  = m_mode == Mode::OFF && !s.override_active;
     xSemaphoreGive(m_mutex);
     return s;
 }
@@ -112,12 +129,26 @@ bool Thermostat::window_active(const TimeWindow &w, int h, int min, bool from_ye
     return now >= start;  // wraps midnight
 }
 
-float Thermostat::resolve_setpoint(int hour, int minute, int wday, bool time_valid, bool &out_away) const
+// out_heat = false: no heating at all, whatever the temperature
+float Thermostat::resolve_setpoint(int hour, int minute, int wday, bool time_valid, bool &out_away,
+                                   bool &out_heat) const
 {
-    // Manual override takes priority over the schedule (evaluate() clears it when it runs out)
+    out_heat = true;
+
+    // Manual override takes priority over the mode (evaluate() clears it when it runs out)
     if (m_override_until > 0) {
-        out_away = m_override_away;
+        out_away = false;
         return m_override_setpoint;
+    }
+
+    if (m_mode == Mode::OFF) {
+        out_away = true;
+        out_heat = m_frost;
+        return FROST_SETPOINT;
+    }
+    if (m_mode == Mode::AWAY) {
+        out_away = true;
+        return AWAY_SETPOINT;
     }
 
     // Without the time of day only frost protection is possible
@@ -165,11 +196,12 @@ bool Thermostat::evaluate(const float *temp)
         m_override_until = 0;
 
     bool new_away  = false;
-    m_setpoint     = resolve_setpoint(t.tm_hour, t.tm_min, t.tm_wday, now_t >= TIME_VALID_AFTER, new_away);
+    bool heat      = false;
+    m_setpoint     = resolve_setpoint(t.tm_hour, t.tm_min, t.tm_wday, now_t >= TIME_VALID_AFTER, new_away, heat);
     m_away         = new_away;
 
     bool new_heating = m_heating;
-    if (!temp) {
+    if (!temp || !heat) {
         new_heating = false;
     } else if (m_heating) {
         if (*temp >= m_setpoint)

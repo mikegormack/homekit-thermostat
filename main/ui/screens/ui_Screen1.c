@@ -1,6 +1,7 @@
 #include "../ui.h"
 #include "ui_homescreen.h"
 #include "ui_home_fonts.h"
+#include "ui_set_bar.h"
 #include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -16,22 +17,25 @@
  *           ██  ██   °C    (drop) 44%
  *           ██  ██         (other sensor) 24.6°
  *           ██  ██ . █     (Wi-Fi)
- *
+ *                          (snowflake)
  *           (primary sensor) Set 21.0°C
  *
  *          (flame)  (mode)  (source)
  *                 until 14:30
  *
+ * Around the upper half, from 9 to 3 o'clock, a bar shows the set point: the higher, the longer, and from blue
+ * to red. It is empty while the thermostat is off.
+ *
  * The large temperature is that of the primary sensor, which the heating follows.
  * sensor: thermometer = ambient, heat above a slab = floor
+ * snowflake: frost protection is on (a setting), lit while it heats. Not shown if it is off.
  * flame:  lit while the heating is on
- * mode:   house = home, walking person = away
- * source: calendar = follows the schedule, hand = override
+ * mode:   house = home, walking person = away, power button = off
+ * source: calendar = follows the schedule (dim: does not), hand = override
  * The line below says when the override ends, or what is wrong.
  *
- * Knob left/right: adjusts set-point ±0.5°C (handled in ui.c)
- * Button short press: toggles home/away (handled in ui.c)
- * Button long press: opens the settings menu
+ * Button long press: opens the settings menu. A turn or a short press only shows a hint, see
+ * ui_homescreen_input().
  */
 
 #define DEGREE   "\xC2\xB0"
@@ -49,17 +53,25 @@
 #define COL_SCHEDULE    0x7BC043
 #define COL_OVERRIDE    0xFFB300
 #define COL_FAULT       0xFF4030
+#define COL_FROST       0x7FD8FF
+#define COL_FROST_IDLE  0x707070
 
 /* The whole degrees end at X_INT (2 digits fit to the left of it), the rest starts after it */
-#define X_INT    238
-#define X_SIDE   336
+#define X_INT    236
+#define X_SIDE   326
+#define X_TEXT   (X_SIDE + 41)  /* right of the symbols at the side */
 #define Y_TEMP   128
 #define Y_DROP   128
 #define Y_ALT    183
-#define Y_WIFI   228
-#define ICON_Y   326
+#define Y_WIFI   219
+#define Y_FROST  256
+#define Y_SET    290
+#define ICON_Y   333
 #define ICON_GAP 84
 
+#define HINT_MS 3000
+
+static lv_obj_t *s_bar;
 static lv_obj_t *s_date;
 static lv_obj_t *s_clock;
 static lv_obj_t *s_int;
@@ -71,6 +83,7 @@ static lv_obj_t *s_humidity;
 static lv_obj_t *s_alt_icon;
 static lv_obj_t *s_alt;
 static lv_obj_t *s_wifi;
+static lv_obj_t *s_frost;
 static lv_obj_t *s_set;
 static lv_obj_t *s_flame_outer;
 static lv_obj_t *s_flame_inner;
@@ -161,12 +174,24 @@ static void show_wifi(int rssi)
     set_color(s_wifi, color);
 }
 
-static void show_note(const ui_homescreen_status_t *st)
+static ui_homescreen_status_t s_status;
+static bool                   s_status_known;
+static bool                   s_hint;
+static uint32_t               s_hint_since;
+
+static void show_note(void)
 {
+    const ui_homescreen_status_t *st = &s_status;
+
     char     text[32] = "";
     uint32_t color    = COL_DIM;
 
-    if (!st->sensor_ok) {
+    if (s_hint) {
+        snprintf(text, sizeof(text), "Hold for menu");
+        color = COL_TEXT;
+    } else if (!s_status_known) {
+        text[0] = '\0';
+    } else if (!st->sensor_ok) {
         snprintf(text, sizeof(text), "No %s reading", st->primary_floor ? "floor" : "ambient");
         color = COL_FAULT;
     } else if (st->override_active && st->time_valid) {
@@ -187,7 +212,7 @@ static void show_note(const ui_homescreen_status_t *st)
         else
             snprintf(text, sizeof(text), "for %u min", min);
         color = COL_OVERRIDE;
-    } else if (!st->time_valid) {
+    } else if (!st->time_valid && st->schedule) {
         snprintf(text, sizeof(text), "Clock not set");
     }
     set_text(s_note, text);
@@ -198,43 +223,52 @@ void ui_homescreen_update(const ui_homescreen_status_t *st)
 {
     if (!s_note) return;  /* the screen does not exist yet */
 
+    s_status       = *st;
+    s_status_known = true;
+
     show_temperature(st);
     show_wifi(st->wifi_rssi);
 
-    char set[32];
-    snprintf(set, sizeof(set), "%s Set %.1f" DEGREE_C, st->primary_floor ? UI_ICON_FLOOR : UI_ICON_AMBIENT,
-             st->setpoint);
+    char        set[32];
+    const char *sensor = st->primary_floor ? UI_ICON_FLOOR : UI_ICON_AMBIENT;
+    if (st->off)
+        snprintf(set, sizeof(set), "%s Off", sensor);
+    else
+        snprintf(set, sizeof(set), "%s Set %.1f" DEGREE_C, sensor, st->setpoint);
     set_text(s_set, set);
+    ui_set_bar_show(s_bar, st->setpoint, st->off);
+
+    set_text(s_frost, st->frost ? UI_ICON_FROST : "");
+    set_color(s_frost, st->off && st->heating ? COL_FROST : COL_FROST_IDLE);
 
     set_color(s_flame_outer, st->heating ? COL_FLAME_OUTER : COL_OFF);
     set_color(s_flame_inner, st->heating ? COL_FLAME_INNER : 0x000000);
 
-    set_text(s_mode, st->away ? UI_ICON_AWAY : UI_ICON_HOME);
-    set_color(s_mode, st->away ? COL_AWAY : COL_HOME);
+    set_text(s_mode, st->off ? UI_ICON_OFF : st->away ? UI_ICON_AWAY : UI_ICON_HOME);
+    set_color(s_mode, st->off ? COL_DIM : st->away ? COL_AWAY : COL_HOME);
 
     set_text(s_source, st->override_active ? UI_ICON_OVERRIDE : UI_ICON_SCHEDULE);
-    set_color(s_source, st->override_active ? COL_OVERRIDE : st->time_valid ? COL_SCHEDULE : COL_OFF);
+    set_color(s_source, st->override_active ? COL_OVERRIDE : st->schedule && st->time_valid ? COL_SCHEDULE : COL_OFF);
 
-    show_note(st);
+    show_note();
 }
 
-/* ---- Knob / button requests ---- */
+/* ---- Knob and button ---- */
 
-static ui_homescreen_callbacks_t s_cbs;
-
-void ui_homescreen_register_callbacks(const ui_homescreen_callbacks_t *cbs)
+static void hint_cb(lv_timer_t *timer)
 {
-    s_cbs = *cbs;
+    (void)timer;
+    if (s_hint && lv_tick_elaps(s_hint_since) >= HINT_MS) {
+        s_hint = false;
+        show_note();
+    }
 }
 
-void ui_homescreen_request_adjust(float delta)
+void ui_homescreen_input(void)
 {
-    if (s_cbs.adjust_set_temp) s_cbs.adjust_set_temp(delta);
-}
-
-void ui_homescreen_request_toggle_away(void)
-{
-    if (s_cbs.toggle_away) s_cbs.toggle_away();
+    s_hint       = true;
+    s_hint_since = lv_tick_get();
+    show_note();
 }
 
 /* ---- Screen init ---- */
@@ -258,6 +292,8 @@ void ui_Screen1_screen_init(void)
     const lv_font_t *text  = &lv_font_montserrat_26;
     const lv_font_t *icons = &ui_font_icons;
 
+    s_bar = ui_set_bar_create(ui_Screen1);
+
     s_date  = label(text, COL_DIM, LV_ALIGN_TOP_MID, 0, 40, "");
     s_clock = label(text, COL_TEXT, LV_ALIGN_TOP_MID, 0, 74, "--:--");
 
@@ -270,16 +306,17 @@ void ui_Screen1_screen_init(void)
 
     s_drop       = label(icons, COL_DROP, LV_ALIGN_TOP_LEFT, X_SIDE, Y_DROP, UI_ICON_DROP);
     s_drop_shine = label(icons, COL_DROP_SHINE, LV_ALIGN_TOP_LEFT, X_SIDE, Y_DROP, UI_ICON_DROP_SHINE);
-    s_humidity   = label(text, COL_TEXT, LV_ALIGN_TOP_LEFT, X_SIDE + 42, Y_DROP + 10, "--%");
+    s_humidity   = label(text, COL_TEXT, LV_ALIGN_TOP_LEFT, X_TEXT, Y_DROP + 10, "--%");
     s_alt_icon   = label(&ui_font_sensors, COL_OFF, LV_ALIGN_TOP_LEFT, X_SIDE + 3, Y_ALT, "");
-    s_alt        = label(text, COL_OFF, LV_ALIGN_TOP_LEFT, X_SIDE + 42, Y_ALT + 3, "");
+    s_alt        = label(text, COL_OFF, LV_ALIGN_TOP_LEFT, X_TEXT, Y_ALT + 3, "");
     s_wifi       = label(&lv_font_montserrat_32, 0x444444, LV_ALIGN_TOP_LEFT, X_SIDE, Y_WIFI, LV_SYMBOL_WIFI);
+    s_frost      = label(&ui_font_sensors, COL_FROST_IDLE, LV_ALIGN_TOP_LEFT, X_SIDE + 3, Y_FROST, "");
 
     /* a symbol and text in one label, so that they are centred together */
     static lv_font_t set_font;
     set_font          = ui_font_sensors;
     set_font.fallback = &lv_font_montserrat_32;
-    s_set             = label(&set_font, COL_DIM, LV_ALIGN_TOP_MID, 0, 276, "");
+    s_set             = label(&set_font, COL_DIM, LV_ALIGN_TOP_MID, 0, Y_SET, "");
 
     s_flame_outer = label(icons, COL_OFF, LV_ALIGN_TOP_MID, -ICON_GAP, ICON_Y, UI_ICON_FLAME_OUTER);
     s_flame_inner = label(icons, 0x000000, LV_ALIGN_TOP_MID, -ICON_GAP, ICON_Y, UI_ICON_FLAME_INNER);
@@ -290,5 +327,6 @@ void ui_Screen1_screen_init(void)
 
     /* Keeps the clock current */
     lv_timer_create(tick_cb, 1000, NULL);
+    lv_timer_create(hint_cb, 200, NULL);
     tick_cb(NULL);
 }
