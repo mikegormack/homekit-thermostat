@@ -39,6 +39,7 @@
 #include <thermostat.h>
 #include "ControlServer.h"
 #include "EventLog.h"
+#include "HomeKit.h"
 #include "SystemServer.h"
 #include "ThermostatControl.h"
 #include "Timezones.h"
@@ -503,6 +504,7 @@ static void set_backlight_brightness(int percent)
 static EventLog          s_event_log;
 static Thermostat        s_thermostat;
 static ThermostatControl s_control(s_thermostat, s_event_log);
+static HomeKit           s_homekit(s_control);
 static WebBase           s_web;
 static SystemServer      s_system_server;
 static ControlServer     s_control_server;
@@ -553,7 +555,10 @@ static void thermostat_start(void)
         ESP_LOGI(TAG, "Heat demand %s", on ? "on" : "off");
     });
 
-    s_control.on_update = update_homescreen;
+    s_control.on_update = [](const ThermostatControl::Status &st) {
+        update_homescreen(st);
+        s_homekit.update(st);
+    };
     s_control.start(bme280, floor_sensor);
 }
 
@@ -667,7 +672,10 @@ static void menu_init(void)
                     default:                                    return UI_SAVE_FAILED;
                 }
             },
-        .get_wifi = wifi_handler_get_info,
+        .get_wifi       = wifi_handler_get_info,
+        .get_homekit    = [](homekit_status_t *out) { s_homekit.status(out); },
+        .open_pairing   = []() { s_homekit.open_pairing(); },
+        .remove_pairing = []() { s_homekit.remove_pairing(); },
         .get_info =
             [](ui_menu_info_t *out) {
                 const esp_app_desc_t *desc = esp_app_get_description();
@@ -1015,5 +1023,8 @@ extern "C" void app_main(void)
     }
     thermostat_start();
     if (net_ok)
+    {
         web_start();
+        s_homekit.start(wifi_handler_is_connected);
+    }
 }

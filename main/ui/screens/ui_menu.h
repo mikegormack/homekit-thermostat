@@ -7,6 +7,7 @@ extern "C" {
 #include "lvgl.h"
 #include <stdbool.h>
 #include <stdint.h>
+#include "../../homekit_status.h"
 #include "../../wifi_prov_status.h"
 
 // Settings menu, a ring of symbols: hold the button on the home screen to open it. Turn to move or change
@@ -83,6 +84,9 @@ typedef struct {
     bool (*get_reading)(int idx, float *temperature);  // false: no reading
     ui_menu_save_t (*save_state)(void);
     void (*get_wifi)(wifi_info_t *out);
+    void (*get_homekit)(homekit_status_t *out);
+    void (*open_pairing)(void);    // the HomeKit page is shown: it can be paired now
+    void (*remove_pairing)(void);  // restarts the thermostat
     void (*get_info)(ui_menu_info_t *out);
 } ui_menu_callbacks_t;
 

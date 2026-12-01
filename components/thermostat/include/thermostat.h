@@ -68,8 +68,9 @@ public:
     void       set_window(DayType day, int idx, const TimeWindow &w);
     TimeWindow get_window(DayType day, int idx) const;
 
-    // Takes effect with the next update(). set_mode() ends an override: "off" has to mean off.
-    void set_mode(Mode mode);
+    // Takes effect with the next update(). set_mode() ends an override: "off" has to mean off. Unless it is
+    // to be kept, e.g. because the away mode ends when someone comes home, who may have set it already.
+    void set_mode(Mode mode, bool keep_override = false);
     void set_frost(bool on);
 
     // Manually force home mode with a specific setpoint for the given number of hours, whatever the mode is

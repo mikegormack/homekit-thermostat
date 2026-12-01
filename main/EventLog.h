@@ -6,10 +6,11 @@
 
 // Who caused an event (stored in Entry::src).
 enum class LogSrc : uint8_t {
-    WEB    = 0x00,
-    KNOB   = 0x01,
-    SCHED  = 0x02,
-    SYSTEM = 0xFF,
+    WEB     = 0x00,
+    KNOB    = 0x01,
+    SCHED   = 0x02,
+    HOMEKIT = 0x03,
+    SYSTEM  = 0xFF,
 };
 
 // Boot and crash keep the codes used by the sprinkler firmware.

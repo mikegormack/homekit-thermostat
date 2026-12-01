@@ -3,6 +3,8 @@
 #include "ui_home_fonts.h"
 #include "ui_set_bar.h"
 #include <math.h>
+#include "esp_heap_caps.h"
+#include "qrcodegen.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -54,6 +56,11 @@
 
 #define COL_SUMMARY 0xDDDDDD  // below the name
 
+#define QR_PX    264  // the QR code of HomeKit, with its white border
+#define QR_QUIET 4
+#define QR_BYTES LV_CANVAS_BUF_SIZE_INDEXED_1BIT(QR_PX, QR_PX)
+#define QR_PALETTE (2 * sizeof(lv_color32_t))  // in front of the pixels
+
 #define MANUAL_SETPOINT 21.0f  // what the manual page starts with
 #define MANUAL_MIN      120
 #define MANUAL_MIN_MAX  (24 * 60)
@@ -72,6 +79,8 @@ typedef enum {
     PAGE_TIMEZONE,
     PAGE_SENSOR,
     PAGE_FROST,
+    PAGE_HOMEKIT,
+    PAGE_UNPAIR,  // confirm
     PAGE_WIFI,
     PAGE_SETUP,  // Wi-Fi setup: confirm, because it takes the thermostat offline
     PAGE_INFO,
@@ -85,6 +94,7 @@ enum {
     MAIN_TIMEZONE,
     MAIN_SENSOR,
     MAIN_FROST,
+    MAIN_HOMEKIT,
     MAIN_WIFI,
     MAIN_SETUP,
     MAIN_INFO,
@@ -94,13 +104,14 @@ enum { MAN_SETPOINT, MAN_TIME, MAN_START, MAN_STOP, MAN_COUNT };  // stop: only 
 enum { FROST_OFF, FROST_ON, FROST_COUNT };
 enum { WIN_ENABLED, WIN_START, WIN_END, WIN_SETPOINT, WIN_SAVE, WIN_COUNT };
 enum { SETUP_CANCEL, SETUP_START, SETUP_COUNT };
+enum { UNPAIR_CANCEL, UNPAIR_REMOVE, UNPAIR_COUNT };
 
 typedef enum { EDIT_NONE, EDIT_FIRST, EDIT_SECOND } edit_t;  // second: the minutes
 
 static const page_t s_parent[PAGE_COUNT] = {
     [PAGE_MAIN] = PAGE_MAIN, [PAGE_MANUAL] = PAGE_MAIN, [PAGE_MODE] = PAGE_MAIN, [PAGE_SCHEDULE] = PAGE_MAIN,
     [PAGE_WINDOW] = PAGE_SCHEDULE, [PAGE_TIMEZONE] = PAGE_MAIN, [PAGE_SENSOR] = PAGE_MAIN, [PAGE_FROST] = PAGE_MAIN,
-    [PAGE_WIFI] = PAGE_MAIN, [PAGE_SETUP] = PAGE_MAIN, [PAGE_INFO] = PAGE_MAIN,
+    [PAGE_HOMEKIT] = PAGE_MAIN, [PAGE_UNPAIR] = PAGE_HOMEKIT, [PAGE_WIFI] = PAGE_MAIN, [PAGE_SETUP] = PAGE_MAIN, [PAGE_INFO] = PAGE_MAIN,
 };
 static const char *const s_days[UI_MENU_DAYS]  = {"Mon-Fri", "Sat-Sun"};
 static const char *const s_sensors[UI_SENSORS] = {"Ambient", "Floor"};
@@ -117,6 +128,7 @@ static const struct {
     [MAIN_TIMEZONE] = {UI_ICON_MENU_TIMEZONE, 0x2478E8, 0x6FB1FF},
     [MAIN_SENSOR]   = {UI_ICON_MENU_SENSOR, 0xE53935, 0xFF7B72},
     [MAIN_FROST]    = {UI_ICON_MENU_FROST, 0x2E9BD6, 0x8AD4FF},
+    [MAIN_HOMEKIT]  = {UI_ICON_MENU_HOMEKIT, 0xC28A00, 0xFFD24D},
     [MAIN_WIFI]     = {UI_ICON_MENU_WIFI, 0x1E9648, 0x5AD685},
     [MAIN_SETUP]    = {UI_ICON_MENU_WIFI_SETUP, 0x008FA0, 0x4DD0E1},
     [MAIN_INFO]     = {UI_ICON_MENU_INFO, 0xD81B78, 0xFF7AB8},
@@ -130,6 +142,8 @@ static lv_obj_t   *s_value = NULL;
 static lv_obj_t   *s_head  = NULL;  // text pages
 static lv_obj_t   *s_body  = NULL;
 static lv_obj_t   *s_hint  = NULL;
+static lv_obj_t   *s_qr    = NULL;  // HomeKit
+static uint8_t    *s_qr_buf = NULL;
 static lv_obj_t   *s_pos   = NULL;
 static lv_obj_t   *s_bar   = NULL;  // set point
 static lv_obj_t   *s_disc[MAIN_COUNT];  // ring
@@ -184,6 +198,13 @@ static wifi_info_t get_wifi(void)
     return wi;
 }
 
+static homekit_status_t get_homekit(void)
+{
+    homekit_status_t hk = {.state = HOMEKIT_FAILED};
+    if (s_cbs.get_homekit) s_cbs.get_homekit(&hk);
+    return hk;
+}
+
 static int timezone_rows(void)
 {
     return s_cbs.timezone_count ? s_cbs.timezone_count() : 0;
@@ -233,7 +254,7 @@ static bool window_empty(const ui_menu_window_t *w)
 
 static bool is_list(page_t page)
 {
-    return page != PAGE_WIFI && page != PAGE_INFO;
+    return page != PAGE_WIFI && page != PAGE_INFO && page != PAGE_HOMEKIT;
 }
 
 static int row_count(void)
@@ -248,6 +269,7 @@ static int row_count(void)
         case PAGE_TIMEZONE: return timezone_rows();
         case PAGE_SENSOR:   return UI_SENSORS;
         case PAGE_SETUP:    return SETUP_COUNT;
+        case PAGE_UNPAIR:   return UNPAIR_COUNT;
         default:            return 0;
     }
 }
@@ -263,6 +285,8 @@ static void title_text(char *buf, size_t len)
         case PAGE_WINDOW:   snprintf(buf, len, "%s %d", s_days[s_day], s_idx + 1); break;
         case PAGE_TIMEZONE: snprintf(buf, len, "Timezone"); break;
         case PAGE_SENSOR:   snprintf(buf, len, "Primary sensor"); break;
+        case PAGE_HOMEKIT:  snprintf(buf, len, "HomeKit"); break;
+        case PAGE_UNPAIR:   snprintf(buf, len, "HomeKit"); break;
         case PAGE_WIFI:     snprintf(buf, len, "WiFi status"); break;
         case PAGE_SETUP:    snprintf(buf, len, "WiFi setup"); break;
         default:            snprintf(buf, len, "Info"); break;
@@ -300,7 +324,8 @@ static void row_text(int i, char *buf, size_t len)
     static const char *const main_rows[MAIN_COUNT] = {
         [MAIN_MANUAL] = "Manual",         [MAIN_MODE] = "Mode",              [MAIN_SCHEDULE] = "Schedule",
         [MAIN_TIMEZONE] = "Timezone",     [MAIN_SENSOR] = "Primary sensor",  [MAIN_FROST] = "Frost protection",
-        [MAIN_WIFI] = "WiFi status",      [MAIN_SETUP] = "WiFi setup",       [MAIN_INFO] = "Info",
+        [MAIN_HOMEKIT] = "HomeKit",       [MAIN_WIFI] = "WiFi status",       [MAIN_SETUP] = "WiFi setup",
+        [MAIN_INFO] = "Info",
     };
     edit_t edit = (i == s_sel[s_page]) ? s_edit : EDIT_NONE;
 
@@ -361,6 +386,9 @@ static void row_text(int i, char *buf, size_t len)
         case PAGE_SETUP:
             snprintf(buf, len, "%s", i == SETUP_START ? "Start setup" : "Cancel");
             break;
+        case PAGE_UNPAIR:
+            snprintf(buf, len, "%s", i == UNPAIR_REMOVE ? "Remove pairing" : "Cancel");
+            break;
         default:
             break;
     }
@@ -395,6 +423,13 @@ static void value_text(char *buf, size_t len)
                 snprintf(buf, len, "%s", timezone_text(timezone_now()));
             } else if (sel == MAIN_SENSOR) {
                 snprintf(buf, len, "%s", s_sensors[sensor_now()]);
+            } else if (sel == MAIN_HOMEKIT) {
+                static const char *const states[] = {
+                    [HOMEKIT_NO_WIFI] = "Needs WiFi", [HOMEKIT_STARTING] = "Starting",
+                    [HOMEKIT_UNPAIRED] = "Not paired", [HOMEKIT_PAIRED] = "Paired",
+                    [HOMEKIT_REMOVING] = "Removing the pairing", [HOMEKIT_FAILED] = "Not available",
+                };
+                snprintf(buf, len, "%s", states[get_homekit().state]);
             } else if (sel == MAIN_WIFI) {
                 snprintf(buf, len, "%s", get_wifi().connected ? "Connected" : "Not connected");
             } else if (sel == MAIN_SETUP) {
@@ -463,6 +498,9 @@ static void value_text(char *buf, size_t len)
         case PAGE_SETUP:
             snprintf(buf, len, "WiFi goes offline until setup is done");
             break;
+        case PAGE_UNPAIR:
+            snprintf(buf, len, "From all phones. Then it restarts");
+            break;
         default:
             break;
     }
@@ -481,7 +519,7 @@ static const char *hint_text(void)
 
     switch (s_page) {
         case PAGE_MAIN:
-            return "Press to select\nHold to go home";
+            return "Press: open\nHold: home";
         case PAGE_MANUAL:
             if (s_edit != EDIT_NONE)
                 return sel == MAN_SETPOINT ? "Turn to change\nPress for the time" : "Turn to change\nPress when done";
@@ -500,6 +538,13 @@ static const char *hint_text(void)
             if (same_window(&s_win, &s_win_stored))
                 return sel == WIN_SAVE ? "Nothing changed\nHold to go back" : "Press to change\nHold to go back";
             return sel == WIN_SAVE ? "Press to save\nHold to discard" : "Press to change\nHold to discard";
+        case PAGE_HOMEKIT: {
+            homekit_state_t state = get_homekit().state;
+            return state == HOMEKIT_PAIRED     ? "Press to remove pairing\nHold to go back"
+                   : state == HOMEKIT_UNPAIRED ? "Scan with the Home app\nPress to go back"
+                   : state == HOMEKIT_REMOVING ? ""
+                                               : "Press to go back";
+        }
         case PAGE_WIFI:
         case PAGE_INFO:
             return "Press to go back";
@@ -539,6 +584,41 @@ static void wifi_text(char *head, size_t head_len, uint32_t *color, char *body, 
         snprintf(body, body_len, "%s\n\nTrying to connect (reason %u)", ssid, wi.reason);
     else
         snprintf(body, body_len, "%s\n\nTrying to connect", ssid);
+}
+
+// code: only next to the QR code. Without that there is room for it in the text.
+static void homekit_text(const homekit_status_t *hk, bool qr, char *head, size_t head_len, uint32_t *color, char *body,
+                         size_t body_len)
+{
+    switch (hk->state) {
+        case HOMEKIT_NO_WIFI:
+            snprintf(head, head_len, "Needs WiFi");
+            snprintf(body, body_len, "HomeKit starts when\nWiFi is connected");
+            break;
+        case HOMEKIT_STARTING:
+            snprintf(head, head_len, "Starting");
+            break;
+        case HOMEKIT_UNPAIRED:
+            if (!qr) {
+                snprintf(head, head_len, "%s", hk->code);
+                snprintf(body, body_len, "Enter this code in the Home app");
+            }
+            break;
+        case HOMEKIT_PAIRED:
+            snprintf(head, head_len, "Paired");
+            snprintf(body, body_len, "Add more people\nin the Home app");
+            *color = COL_OK;
+            break;
+        case HOMEKIT_REMOVING:
+            snprintf(head, head_len, "Removing");
+            snprintf(body, body_len, "The thermostat restarts\nin a few seconds");
+            break;
+        default:
+            snprintf(head, head_len, "Not available");
+            snprintf(body, body_len, "HomeKit could not start");
+            *color = COL_BAD;
+            break;
+    }
 }
 
 static void info_text(char *body, size_t len)
@@ -584,6 +664,33 @@ static void set_color(lv_obj_t *label, uint32_t color)
     lv_color_t c = lv_color_hex(color);
     if (lv_obj_get_style_text_color(label, 0).full != c.full)
         lv_obj_set_style_text_color(label, c, 0);
+}
+
+static bool draw_qr(const homekit_status_t *hk)
+{
+    static char shown[sizeof(hk->code)];  // the code of the QR code in the buffer
+    bool        show = s_page == PAGE_HOMEKIT && hk->state == HOMEKIT_UNPAIRED && hk->qr && s_qr;
+
+    if (show && strcmp(shown, hk->code) != 0) {
+        int size   = qrcodegen_getSize(hk->qr);
+        int scale  = QR_PX / (size + 2 * QR_QUIET);
+        int origin = (QR_PX - size * scale) / 2;
+
+        strcpy(shown, hk->code);
+        for (int y = 0; y < QR_PX; y++) {
+            uint8_t *row = s_qr_buf + QR_PALETTE + y * ((QR_PX + 7) / 8);
+            for (int x = 0; x < QR_PX; x++) {
+                int  mx = x - origin, my = y - origin;
+                bool dark = mx >= 0 && my >= 0 && qrcodegen_getModule(hk->qr, mx / scale, my / scale);
+                if (dark) row[x / 8] &= ~(0x80 >> x % 8);
+                else      row[x / 8] |= 0x80 >> x % 8;
+            }
+        }
+        lv_obj_invalidate(s_qr);
+    }
+    if (s_qr && show == lv_obj_has_flag(s_qr, LV_OBJ_FLAG_HIDDEN))
+        (show ? lv_obj_clear_flag : lv_obj_add_flag)(s_qr, LV_OBJ_FLAG_HIDDEN);
+    return show;
 }
 
 static void draw_bar(void)
@@ -693,9 +800,15 @@ static void render(void)
     draw_position(ring ? 0 : n);
     draw_bar();
 
+    homekit_status_t hk = get_homekit();
+    bool             qr = draw_qr(&hk);
+
     char     head[32] = "";
     uint32_t color    = 0xFFFFFF;
     buf[0]            = '\0';
+    if (s_page == PAGE_HOMEKIT) homekit_text(&hk, qr, head, sizeof(head), &color, buf, sizeof(buf));
+    if (qr) snprintf(head, sizeof(head), "%s", hk.code);
+    lv_obj_set_y(s_head, qr ? 120 : -60);
     if (s_page == PAGE_WIFI) wifi_text(head, sizeof(head), &color, buf, sizeof(buf));
     if (s_page == PAGE_INFO) info_text(buf, sizeof(buf));
     set_text(s_head, head);
@@ -736,6 +849,17 @@ void ui_menu_screen_init(void)
 
     s_bar = ui_set_bar_create(ui_menu);
     lv_obj_add_flag(s_bar, LV_OBJ_FLAG_HIDDEN);
+
+    s_qr_buf = heap_caps_malloc(QR_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_qr_buf) s_qr_buf = malloc(QR_BYTES);
+    if (s_qr_buf) {
+        s_qr = lv_canvas_create(ui_menu);
+        lv_canvas_set_buffer(s_qr, s_qr_buf, QR_PX, QR_PX, LV_IMG_CF_INDEXED_1BIT);
+        lv_canvas_set_palette(s_qr, 0, lv_color_black());
+        lv_canvas_set_palette(s_qr, 1, lv_color_white());
+        lv_obj_align(s_qr, LV_ALIGN_CENTER, 0, -32);
+        lv_obj_add_flag(s_qr, LV_OBJ_FLAG_HIDDEN);
+    }
 
     s_title  = add_label(FONT_SMALL, COL_TITLE, 240, LV_ALIGN_TOP_MID, 36);
     s_row[0] = add_label(FONT_SMALL, 0x808080, 340, LV_ALIGN_CENTER, -122);
@@ -854,6 +978,8 @@ static bool input(void)
 
 static void open_page(page_t page, int sel)
 {
+    if (page == PAGE_HOMEKIT && s_cbs.open_pairing)
+        s_cbs.open_pairing();
     s_page      = page;
     s_sel[page] = sel;
     s_edit      = EDIT_NONE;
@@ -1003,6 +1129,9 @@ static void press_main(void)
         case MAIN_SENSOR:
             open_page(PAGE_SENSOR, sensor_now());
             return;
+        case MAIN_HOMEKIT:
+            open_page(PAGE_HOMEKIT, 0);
+            return;
         case MAIN_WIFI:
             open_page(PAGE_WIFI, 0);
             return;
@@ -1104,6 +1233,19 @@ void ui_menu_press(void)
                 if (s_cbs.set_sensor) s_cbs.set_sensor(sel);
                 save_started();
             }
+            break;
+        case PAGE_HOMEKIT: {
+            homekit_state_t state = get_homekit().state;
+            if (state == HOMEKIT_PAIRED)
+                open_page(PAGE_UNPAIR, UNPAIR_CANCEL);
+            else if (state != HOMEKIT_REMOVING)
+                s_page = PAGE_MAIN;
+            break;
+        }
+        case PAGE_UNPAIR:
+            if (sel == UNPAIR_REMOVE && s_cbs.remove_pairing)
+                s_cbs.remove_pairing();
+            s_page = PAGE_HOMEKIT;
             break;
         case PAGE_SETUP:
             if (sel == SETUP_START) {

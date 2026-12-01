@@ -12,6 +12,9 @@ static const char *NVS_PRIMARY = "primary";
 static const char *NVS_MODE    = "mode";
 static const char *NVS_FROST   = "frost";
 
+// A scene of the Home app sets mode and temperature, possibly one after the other
+static constexpr TickType_t REMOTE_TOGETHER = pdMS_TO_TICKS(1000);
+
 static uint16_t tenths(float v)
 {
     return (uint16_t)(int16_t)lroundf(v * 10.0f);
@@ -66,14 +69,18 @@ bool ThermostatControl::set_primary(LogSrc src, Sensor sensor)
     return ok;
 }
 
+bool ThermostatControl::apply_mode_locked(LogSrc src, Thermostat::Mode mode, bool keep_override)
+{
+    m_th.set_mode(mode, keep_override);
+    m_log.add(src, LogEvt::MODE_SELECT, (uint16_t)mode);
+    return store(NVS_MODE, (int32_t)mode);
+}
+
 bool ThermostatControl::apply_mode(LogSrc src, Thermostat::Mode mode)
 {
     xSemaphoreTake(m_save_mutex, portMAX_DELAY);
-    m_th.set_mode(mode);
-    bool ok = store(NVS_MODE, (int32_t)mode);
+    bool ok = apply_mode_locked(src, mode, false);
     xSemaphoreGive(m_save_mutex);
-
-    m_log.add(src, LogEvt::MODE_SELECT, (uint16_t)mode);
     return ok;
 }
 
@@ -112,8 +119,10 @@ ThermostatControl::Status ThermostatControl::status() const
 
 bool ThermostatControl::send(const Request &r)
 {
+    m_waiting++;
     if (xQueueSend(m_queue, &r, 0) == pdTRUE)
         return true;
+    m_waiting--;
     ESP_LOGW(TAG, "Request queue full, request dropped");
     return false;
 }
@@ -170,6 +179,22 @@ void ThermostatControl::request_override(LogSrc src, float setpoint, float hours
     send(r);
 }
 
+bool ThermostatControl::request_remote(LogSrc src, Remote mode, float setpoint, float off_setpoint)
+{
+    Request r = {Cmd::REMOTE, src, setpoint, off_setpoint};
+    r.idx     = (uint8_t)mode;
+    r.order   = m_mode_changes;
+    return send(r);
+}
+
+bool ThermostatControl::request_away(LogSrc src, bool on)
+{
+    Request r = {Cmd::AWAY, src};
+    r.idx     = on;
+    r.order   = m_mode_changes;
+    return send(r);
+}
+
 void ThermostatControl::request_clear(LogSrc src)
 {
     send({Cmd::CLEAR, src, 0, 0});
@@ -199,9 +224,11 @@ void ThermostatControl::run()
         Request r;
         if (xQueueReceive(m_queue, &r, wait) == pdTRUE)
         {
-            handle(r);
-            while (xQueueReceive(m_queue, &r, 0) == pdTRUE)  // several requests: evaluate once
+            do  // several requests: evaluate once
+            {
                 handle(r);
+                m_waiting--;
+            } while (xQueueReceive(m_queue, &r, 0) == pdTRUE);
         }
 
         if (xTaskGetTickCount() - last_sample >= period)
@@ -269,7 +296,70 @@ void ThermostatControl::handle(const Request &r)
         case Cmd::FROST:
             m_save_state = set_frost(r.src, r.idx) ? SaveState::OK : SaveState::FAILED;
             break;
+
+        case Cmd::REMOTE:
+            handle_remote(r);
+            break;
+
+        case Cmd::AWAY:
+            handle_away(r);
+            break;
     }
+}
+
+void ThermostatControl::handle_remote(const Request &r)
+{
+    const Remote mode = (Remote)r.idx;
+
+    // Right after the schedule was selected, the set point belongs to that and not to a change of it.
+    if (mode == Remote::NONE && m_remote_schedule_set && xTaskGetTickCount() - m_remote_schedule < REMOTE_TOGETHER)
+        return;
+    m_remote_schedule_set = mode == Remote::SCHEDULE;
+    m_remote_schedule     = xTaskGetTickCount();
+
+    xSemaphoreTake(m_save_mutex, portMAX_DELAY);
+    const Thermostat::Status cur = m_th.get_status();
+    if (r.order != m_mode_changes)
+    {
+        // The mode has been changed since, e.g. to off on the web page: that came last.
+    }
+    else if (mode == Remote::OFF || mode == Remote::SCHEDULE)
+    {
+        Thermostat::Mode m = mode == Remote::OFF ? Thermostat::Mode::OFF : Thermostat::Mode::SCHEDULE;
+        if (cur.mode != m || cur.override_active)
+            apply_mode_locked(r.src, m, false);
+    }
+    else if (!(mode == Remote::NONE && cur.off) && !(mode == Remote::MANUAL && isnan(r.value) && cur.override_active))
+    {
+        float sp = r.value;
+        if (isnan(sp))
+            sp = !cur.off && !cur.away ? cur.setpoint : cur.off && !isnan(r.hours) ? r.hours : REMOTE_SETPOINT;
+        float hours = REMOTE_HOURS;
+        if (cur.override_active && cur.override_remaining_s > hours * 3600.0f)
+            hours = cur.override_remaining_s / 3600.0f;
+        m_th.set_override(sp, hours);
+        m_log.add(r.src, LogEvt::OVERRIDE_SET, tenths(sp));
+    }
+    xSemaphoreGive(m_save_mutex);
+}
+
+void ThermostatControl::handle_away(const Request &r)
+{
+    xSemaphoreTake(m_save_mutex, portMAX_DELAY);
+    const Thermostat::Status cur = m_th.get_status();
+    if (r.order != m_mode_changes || cur.mode == Thermostat::Mode::OFF)
+    {
+        // Selected since, or off: that takes priority
+    }
+    else if (r.idx && (cur.mode != Thermostat::Mode::AWAY || cur.override_active))
+    {
+        apply_mode_locked(r.src, Thermostat::Mode::AWAY, false);
+    }
+    else if (!r.idx && cur.mode == Thermostat::Mode::AWAY)
+    {
+        apply_mode_locked(r.src, Thermostat::Mode::SCHEDULE, true);
+    }
+    xSemaphoreGive(m_save_mutex);
 }
 
 void ThermostatControl::record(Status &st, Sensor sensor, bool present, bool ok, float temperature)

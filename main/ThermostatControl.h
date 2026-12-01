@@ -22,6 +22,8 @@ class ThermostatControl
 public:
     static constexpr int   SAMPLE_MS           = 5000;
     static constexpr int   MAX_SENSOR_FAILURES = 3;      // consecutive, then heating is forced off
+    static constexpr float REMOTE_HOURS        = 2.0f;   // how long a set point from HomeKit is kept
+    static constexpr float REMOTE_SETPOINT     = 21.0f;  // if it does not say which
 
     // Stored in NVS and in the event log: do not renumber
     enum class Sensor : uint8_t { AMBIENT = 0, FLOOR = 1 };
@@ -69,6 +71,21 @@ public:
     void request_clear(LogSrc src);
     void request_refresh();  // re-evaluate now, e.g. after the schedule or timezone changed
 
+    // From HomeKit, which knows no time limit and no away mode. false: not taken, the queue is full.
+    //   OFF, SCHEDULE   that mode. A set point that comes with it is ignored: the mode has its own
+    //   MANUAL          set point for REMOTE_HOURS (at least as long as one that is active), in any mode
+    //   NONE            only the set point: the same, but nothing happens while off
+    // NAN = no set point. off_setpoint is the one for MANUAL if it was off and none is given.
+    enum class Remote : uint8_t { NONE, OFF, MANUAL, SCHEDULE };
+    bool request_remote(LogSrc src, Remote mode, float setpoint, float off_setpoint);
+
+    // Away mode on (from the schedule, ending an override) or off (back to the schedule, keeping an override).
+    // Does nothing while the mode is off.
+    bool request_away(LogSrc src, bool on);
+
+    // Requests are waiting: the status is from before them
+    bool busy() const { return m_waiting > 0; }
+
     // Settings from the knob menu. Apply and store in the control task; the outcome is in save_state().
     // One at a time: a second request while one is pending replaces its outcome.
     enum class SaveState : uint8_t { PENDING, OK, FAILED };
@@ -80,7 +97,7 @@ public:
     SaveState save_state() const { return m_save_state; }
 
 private:
-    enum class Cmd : uint8_t { OVERRIDE, CLEAR, REFRESH, WINDOW, TIMEZONE, PRIMARY, MODE, FROST };
+    enum class Cmd : uint8_t { OVERRIDE, CLEAR, REFRESH, WINDOW, TIMEZONE, PRIMARY, MODE, FROST, REMOTE, AWAY };
     struct Request
     {
         Cmd                    cmd;
@@ -105,6 +122,9 @@ private:
     std::atomic<SaveState> m_save_state{SaveState::OK};
     std::atomic<Sensor>    m_primary{Sensor::AMBIENT};
     std::atomic<uint32_t>  m_mode_changes{0};  // requested
+    std::atomic<int>       m_waiting{0};       // requests in the queue
+    TickType_t             m_remote_schedule = 0;      // when it was selected remotely
+    bool                   m_remote_schedule_set = false;
 
     int        m_failures[NUM_SENSORS] = {};  // consecutive
     bool       m_fault_logged   = false;  // of the primary sensor
@@ -113,6 +133,9 @@ private:
     void        run();
     bool        send(const Request &r);
     bool        apply_mode(LogSrc src, Thermostat::Mode mode);
+    bool        apply_mode_locked(LogSrc src, Thermostat::Mode mode, bool keep_override);
+    void        handle_remote(const Request &r);
+    void        handle_away(const Request &r);
     void        send_save(const Request &r);
     void        handle(const Request &r);
     void        sample(Status &st);

@@ -293,7 +293,7 @@ static const char *EVENTS_HTML = R"html(<!DOCTYPE html>
   <script>
     function pad(n) { return String(n).padStart(2,'0'); }
 
-    const SRC = { 0:'WEB', 1:'KNOB', 2:'SCHED', 255:'SYS' };
+    const SRC = { 0:'WEB', 1:'KNOB', 2:'SCHED', 3:'HOMEKIT', 255:'SYS' };
     const EVT = {
       1:'heat demand on', 2:'heat demand off', 3:'temporary set point', 4:'temporary set point cancelled',
       5:'temporary set point ended', 6:'home', 7:'away', 8:'schedule saved',

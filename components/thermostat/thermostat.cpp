@@ -53,11 +53,12 @@ Thermostat::TimeWindow Thermostat::get_window(DayType day, int idx) const
     return w;
 }
 
-void Thermostat::set_mode(Mode mode)
+void Thermostat::set_mode(Mode mode, bool keep_override)
 {
     xSemaphoreTake(m_mutex, portMAX_DELAY);
-    m_mode           = mode;
-    m_override_until = 0;
+    m_mode = mode;
+    if (!keep_override)
+        m_override_until = 0;
     xSemaphoreGive(m_mutex);
 }
 

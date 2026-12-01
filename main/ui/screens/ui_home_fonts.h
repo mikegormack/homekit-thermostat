@@ -34,9 +34,10 @@ extern const lv_font_t ui_font_menu_small;    /* and the others */
 #define UI_ICON_MENU_TIMEZONE   "\xEE\x80\x93"
 #define UI_ICON_MENU_SENSOR     "\xEE\x80\x94"
 #define UI_ICON_MENU_FROST      "\xEE\x80\x95"
-#define UI_ICON_MENU_WIFI       "\xEE\x80\x96"
-#define UI_ICON_MENU_WIFI_SETUP "\xEE\x80\x97"
-#define UI_ICON_MENU_INFO       "\xEE\x80\x98"
+#define UI_ICON_MENU_HOMEKIT    "\xEE\x80\x96"
+#define UI_ICON_MENU_WIFI       "\xEE\x80\x97"
+#define UI_ICON_MENU_WIFI_SETUP "\xEE\x80\x98"
+#define UI_ICON_MENU_INFO       "\xEE\x80\x99"
 
 #ifdef __cplusplus
 }

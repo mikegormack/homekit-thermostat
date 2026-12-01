@@ -1,0 +1,295 @@
+"""harness.py test     the thermostat and its web page: drives host.exe (see build.py and host.cpp)
+   harness.py homekit  the same for HomeKit
+   harness.py serve    serves the real pages on localhost:8099 (the API is answered by the real C++ handlers)"""
+import os, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import common
+import json, re, subprocess, threading, time
+H = os.environ.get('TEST_DIR') or common.out('control')  # with host.exe
+R = common.ROOT + '/main/'
+
+class Host:
+    def __init__(self, **env):
+        self.p = subprocess.Popen([os.path.join(H, 'host.exe')], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(os.path.join(H, 'host.log'), 'a' if env else 'w'), env=dict(os.environ, **env))
+        self.l = threading.Lock()
+    def req(self, m, u, body=b''):
+        with self.l:
+            self.p.stdin.write(('%s %s %d\n' % (m, u, len(body))).encode() + body); self.p.stdin.flush()
+            code, typ, n = self.p.stdout.readline().decode().rsplit(' ', 2)[0:3] if False else self._head()
+            return code, typ, self.p.stdout.read(n)
+    def _head(self):
+        h = self.p.stdout.readline().decode().strip()
+        code, rest = h.split(' ', 1); typ, n = rest.rsplit(' ', 1)
+        return int(code), typ, int(n)
+    def get(self, u): return json.loads(self.req('GET', u)[2])
+    def post(self, u, o=None, raw=None):
+        c, _, b = self.req('POST', u, raw if raw is not None else (json.dumps(o).encode() if o is not None else b''))
+        return c, b.decode()
+    def ctl(self, m, v): self.req(m, str(v)); time.sleep(0.45)   # > one 5 s sample at 20x
+
+def week(**kw):
+    def w(en, s, e, sp): return dict(enabled=en, start_h=s[0], start_min=s[1], end_h=e[0], end_min=e[1], setpoint=sp)
+    return {'days': [{'windows': [w(True, (6, 30), (8, 30), 20.5), w(True, (22, 0), (1, 0), 18)]},
+                     {'windows': [w(True, (8, 0), (23, 0), 21), w(False, (0, 0), (0, 0), 20)]}]}
+
+def homekit():
+    n = [0, 0]
+    def ck(name, cond, info=''):
+        if not cond and os.environ.get('FIRST'): print('FAIL ' + name, info, flush=True); h.p.kill(); os._exit(1)
+        n[0 if cond else 1] += 1; print(('ok   ' if cond else 'FAIL ') + name, '' if cond else info, flush=True)
+    def hc(m, v='0', x=None): return (x or h).req(m, str(v))[2].decode()
+    put = lambda t, w=.25: (hc('HKPUT', t), time.sleep(w))[0]
+    val = lambda: {k: v[0] for k, v in json.loads(hc('HKGET')).items()}; V = lambda: (lambda v: (v['33'], v['35'], v['F'], v['25']))(val())
+    S = lambda: h.get('/api/status'); ev = lambda k=3: [(e['type'], e['src'], e['val']) for e in h.get('/api/log')[:k]]
+    MON = 1764547200; WK = week()
+    h = Host(); time.sleep(.4)
+    ck('not started without Wi-Fi', hc('HKSTAT') == "0 '' -" and hc('HKINFO').startswith('|'), hc('HKSTAT')); hc('HKSTART'); time.sleep(.4); ck('waits for Wi-Fi', hc('HKSTAT') == "0 '' -" and hc('HKINFO').startswith('|'), hc('HKINFO')); hc('HKOPEN'); hc('HKREMOVE')
+    hc('WIFI', 1); time.sleep(.8); I = hc('HKINFO').split('|'); ck('starts with it, not paired', hc('HKSTAT').startswith("2 '") and I[0] == 'Thermostat' and I[1] == '246F28A1B2C3' and I[2] == '1.0.0' and I[3:6] == ['9', '2', '16'], (hc('HKSTAT'), I))
+    ck('own network name', I[6] == 'thermostat-a1b2c3', I); code, sid = I[7], I[8]; ck('setup code', re.fullmatch(r'\d{3}-\d\d-\d{3}', code) and re.fullmatch('[0-9A-Z]{4}', sid) and hc('HKSTAT') == "2 '%s' 25" % code, (code, sid, hc('HKSTAT')))
+    ck('requests from before the start: nothing was reset', I[11] == '0' and I[9] == '0' and I[10] == '0', I); svc = I[12]; ck('services: thermostat first, with the right limits', svc.startswith('4A*(') and 'F[0..1]v0v1 ' in svc and '33[0..3]v0v1v3 ' in svc and '11[-20..60]' in svc and '35[5..35]' in svc and '36[0..0]' in svc and '10[0..100]' in svc and '23:Thermostat' in svc and ')49(25[' in svc and '23:Away' in svc, svc)
+    # the QR code, read independently
+    m = [[c == '1' for c in l] for l in hc('HKQR').split()]; N = len(m); fmt = 0
+    for r, c in [(8, 0), (8, 1), (8, 2), (8, 3), (8, 4)]: fmt = fmt << 1 | m[r][c]
+    mask = (fmt ^ 0b10101) & 7; mf = [lambda r, c: (r + c) % 2, lambda r, c: r % 2, lambda r, c: c % 3, lambda r, c: (r + c) % 3, lambda r, c: (r // 2 + c // 3) % 2, lambda r, c: r * c % 2 + r * c % 3, lambda r, c: (r * c % 2 + r * c % 3) % 2, lambda r, c: ((r + c) % 2 + r * c % 3) % 2][mask]
+    bits, c, up = [], N - 1, True
+    while c > 0:
+        if c == 6: c -= 1
+        for r in (range(N - 1, -1, -1) if up else range(N)):
+            for cc in (c, c - 1):
+                if not ((r < 9 and cc < 9) or (r < 9 and cc >= N - 8) or (r >= N - 8 and cc < 9) or r == 6 or cc == 6 or (16 <= r <= 20 and 16 <= cc <= 20)): bits.append(m[r][cc] ^ (mf(r, cc) == 0))
+        up = not up; c -= 2
+    v_ = lambda a, k: int(''.join('1' if b else '0' for b in bits[a:a + k]), 2); AN = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:'; n_ = v_(4, 9); t = ''; a = 13
+    while len(t) + 1 < n_: t += AN[v_(a, 11) // 45] + AN[v_(a, 11) % 45]; a += 11
+    if len(t) < n_: t += AN[v_(a, 6)]
+    p_ = int(t[7:16], 36) if t.startswith('X-HM://') else 0; ck('QR code: the code, a thermostat, over IP, and the id', N == 25 and len(t) == 20 and p_ & 0x7ffffff == int(code.replace('-', '')) and p_ >> 31 & 255 == 9 and p_ >> 28 & 1 == 1 and p_ >> 30 & 1 == 0 and p_ >> 29 & 1 == 0 and t[16:] == sid, (t, p_))
+    ck('the code is not in the log, nor on the web', code not in open(os.path.join(H, 'host.log'), errors='replace').read() and code not in json.dumps(S()), code)
+    # state
+    h.post('/api/schedule', WK); h.ctl('CLOCK', MON + 7 * 3600); h.ctl('TEMP', 18); ck('home by the schedule: auto, heating', V() == (3, 20.5, 1, 0), V()); v = val(); ck('readings', v['11'] == 18 and v['10'] == 52, v)
+    h.ctl('TEMP', 18.04); h.ctl('TEMP', 18.04); ck('temperature in tenths', val()['11'] == 18 and 'nan' not in hc('HKGET'), val()); hc('HKLOG'); h.ctl('TEMP', 18.03); time.sleep(.5); ck('nothing is sent without a change', hc('HKLOG') == '', ''); h.ctl('TEMP', 18.26); ck('but with one', hc('HKLOG') == '11=18.3 ', hc('HKLOG')); h.ctl('TEMP', 21); ck('warm enough: not heating', V() == (3, 20.5, 0, 0), V()); h.ctl('TEMP', 18)
+    h.ctl('CLOCK', MON + 12 * 3600); ck('away by the schedule: auto, switch off', V() == (3, 7, 0, 0), V()); h.ctl('CLOCK', MON + 7 * 3600)
+    h.post('/api/override', dict(setpoint=22.5, hours=1)); time.sleep(.3); ck('manual from the web: heat', V() == (1, 22.5, 1, 0), V()); h.post('/api/override/clear'); time.sleep(.3); ck('and back to auto', V() == (3, 20.5, 1, 0), V())
+    h.post('/api/mode', dict(mode=2)); time.sleep(.3); ck('off: the set point stays, not the one of frost protection', V() == (0, 20.5, 0, 0), V()); h.ctl('TEMP', 5); ck('frost protection heating: off, heating', V() == (0, 20.5, 1, 0), V()); h.ctl('TEMP', 18)
+    h.post('/api/mode', dict(mode=1)); time.sleep(.3); ck('away mode: auto, switch on', V() == (3, 7, 0, 1), V()); h.post('/api/override', dict(setpoint=22, hours=1)); time.sleep(.3); ck('manual while away: heat, switch on', V() == (1, 22, 1, 1), V()); h.post('/api/mode', dict(mode=0)); time.sleep(.3); ck('schedule again', V() == (3, 20.5, 1, 0), V())
+    ck('every value was accepted by the SDK', all(x[3] == 0 for x in json.loads(hc('HKGET')).values()), hc('HKGET'))
+    # readings that fail
+    g = lambda k: json.loads(hc('HKGET'))[k]; h.ctl('FAIL', 1); time.sleep(1); ck('no reading: an error instead of the old one', g('11')[1:3] == [-70402, -1] and g('10')[1:3] == [-70402, -1] and g('33')[1:3] == [0, 0] and g('35')[1:3] == [0, 0] and g('F')[0] == 0, hc('HKGET')); h.ctl('FAIL', 0); ck('and back', g('11')[1:3] == [0, 0] and g('10')[1:3] == [0, 0], hc('HKGET'))
+    hc('MSENS', 1); time.sleep(.3); ck('follows the primary sensor', val()['11'] == 23.3 or val()['11'] == 23.2, val()); h.ctl('FAIL', 1); time.sleep(1); ck('floor primary, ambient failed: only humidity', g('11')[1] == 0 and g('10')[1] == -70402, hc('HKGET')); h.ctl('FAIL', 0); hc('MSENS', 0); time.sleep(.3)
+    h.ctl('TEMP', -15); ck('below zero', val()['11'] == -15 and g('11')[3] == 0, val()); h.ctl('TEMP', 59.96); ck('60 degrees', val()['11'] == 60 and g('11')[3] == 0, val()); h.ctl('TEMP', 18)
+    # writes: temperature
+    h.post('/api/log/clear'); r = put('sp=22'); st = S(); ck('temperature: manual for two hours', st['override'] and st['setpoint'] == 22 and 7190 < st['remaining'] <= 7200 and V() == (1, 22, 1, 0) and 'ret=0,0' in r and ev()[0] == (3, 3, 220), (r, st, V(), ev())); r = put('sp=23.5'); ck('temperature: changed', S()['setpoint'] == 23.5 and V()[1] == 23.5, S())
+    h.ctl('ADV', 3600); put('sp=19'); ck('temperature: two hours again', 7190 < S()['remaining'] <= 7200 and S()['setpoint'] == 19 and V() == (1, 19, 1, 0), S()); h.post('/api/override', dict(setpoint=20, hours=8)); time.sleep(.3); put('sp=21'); st = S(); ck('temperature: never shortens a longer one', st['setpoint'] == 21 and 28700 < st['remaining'] <= 28800, st)
+    h.ctl('ADV', 29000); ck('when it runs out: auto', V()[0] == 3 and not S()['override'], (V(), S())); h.ctl('CLOCK', MON + 7 * 3600)
+    r = put('sp=20.56'); ck('temperature: from a phone set to Fahrenheit', S()['setpoint'] == 20.6 and abs(V()[1] - 20.6) < .01, (S(), V()))
+    for t_ in ('sp=4', 'sp=36', 'mode=4', 'units=1', 'temp=5', 'cur=1'): b = (S()['setpoint'], S()['mode'], S()['override']); r = put(t_); ck('rejected: ' + t_, ('range' in r or 'ret=-1' in r) and (S()['setpoint'], S()['mode'], S()['override']) == b, r)
+    r = put('mode=2'); ck('rejected: cooling', 'ret=-1,-70410' in r and S()['mode'] == 0 and V()[0] == 1, (r, V())); r = put('units=0'); ck('display units: Celsius is fine', 'ret=0,0' in r, r); r = put('mode=2,sp=24'); ck('one bad value: the other one counts', 'ret=-1' in r and '-70410' in r and S()['setpoint'] == 24, (r, S())); r = put('sp=nan'); ck('rejected: not a number', 'ret=-1' in r and S()['setpoint'] == 24, (r, S()))
+    put('sp=22'); hc('HKLOG'); put('mode=2,sp=23', .5); ck('rejected: not even for a moment', '33=2' not in hc('HKLOG') and S()['setpoint'] == 23, S()); put('sp=24')
+    # writes: mode
+    h.post('/api/log/clear'); put('mode=3'); ck('auto ends it', V() == (3, 20.5, 1, 0) and not S()['override'] and ev(1) == [(15, 3, 0)], (V(), ev())); h.post('/api/log/clear'); put('mode=3'); ck('auto again: nothing to do, nothing logged', ev() == [] and V()[0] == 3, ev())
+    put('mode=1'); st = S(); ck('heat: manual at the set point in use', st['override'] and st['setpoint'] == 20.5 and 7190 < st['remaining'] <= 7200 and V() == (1, 20.5, 1, 0), (st, V())); h.ctl('ADV', 600); put('mode=1'); ck('heat again: nothing changes', S()['remaining'] < 6700 and S()['setpoint'] == 20.5, S())
+    put('mode=0'); st = S(); ck('off', (st['mode'], st['off'], st['override'], st['heating']) == (2, True, False, False) and V() == (0, 20.5, 0, 0) and ev(2)[-1] == (15, 3, 2) or (15, 3, 2) in ev(3), (st, V(), ev())); ck('off is stored', hc('NVM').split()[0] == '2', hc('NVM'))
+    h.post('/api/log/clear'); put('sp=23'); st = S(); ck('temperature while off: nothing happens, but it is kept', st['off'] and not st['override'] and not st['heating'] and V() == (0, 23, 0, 0) and ev() == [], (st, V(), ev())); time.sleep(.6); ck('and stays', V() == (0, 23, 0, 0), V())
+    put('mode=1'); st = S(); ck('heat: manual at that temperature, although off', st['override'] and st['setpoint'] == 23 and st['mode'] == 2 and st['heating'] and V() == (1, 23, 1, 0), (st, V())); put('sp=22'); ck('which can be changed', S()['setpoint'] == 22 and S()['override'], S()); h.ctl('ADV', 7300); st = S(); ck('and off again when it runs out', st['off'] and not st['heating'] and V()[0] == 0, (st, V())); h.ctl('CLOCK', MON + 7 * 3600)
+    put('mode=1'); ck('heat: what was set before that is forgotten', S()['setpoint'] == 21, S()); put('mode=0'); put('mode=3'); ck('off to auto', V() == (3, 20.5, 1, 0), V())
+    h.ctl('CLOCK', MON + 12 * 3600); put('mode=1'); ck('heat while away by the schedule: not at 7 degrees', S()['setpoint'] == 21 and S()['heating'], S()); put('mode=3'); time.sleep(.2); put('sp=19.5'); ck('temperature while away by the schedule', S()['setpoint'] == 19.5 and S()['override'], S()); put('mode=3'); h.ctl('CLOCK', MON + 7 * 3600)
+    # together, like a scene
+    put('mode=1,sp=24'); ck('together: heat at 24', S()['setpoint'] == 24 and S()['override'] and V() == (1, 24, 1, 0), (S(), V())); put('sp=25,mode=1'); ck('together: the other order', S()['setpoint'] == 25, S()); put('mode=0,sp=19'); ck('together: off at 19 is off', S()['off'] and not S()['override'] and V()[:2] == (0, 19), (S(), V())); put('mode=1,sp=22'); ck('together: on again', S()['override'] and S()['setpoint'] == 22, S()); put('mode=0'); put('mode=1'); ck('together: the 19 is gone', S()['setpoint'] == 21, S()); put('mode=0,sp=18.5'); put('mode=1'); ck('together: off at 18.5, then heat', S()['setpoint'] == 18.5 and S()['override'], S())
+    put('mode=3,sp=24'); ck('together: auto at 24 is auto', not S()['override'] and V() == (3, 20.5, 1, 0), (S(), V())); hc('HKSEQ', 'mode=3;sp=24'); time.sleep(.3); ck('one right after the other: the same', not S()['override'] and V() == (3, 20.5, 1, 0), (S(), V())); time.sleep(.2); put('sp=24'); ck('but not a moment later', S()['override'] and S()['setpoint'] == 24, S()); hc('HKSEQ', 'mode=3;mode=1;sp=23'); time.sleep(.3); ck('nor after heat', S()['override'] and S()['setpoint'] == 23, S()); hc('HKSEQ', 'sp=24;mode=3'); time.sleep(.3); ck('temperature first, then auto', not S()['override'] and V() == (3, 20.5, 1, 0), (S(), V()))
+    # the Away switch
+    h.post('/api/log/clear'); r = put('away=1'); st = S(); ck('away on', (st['mode'], st['away'], st['setpoint'], st['heating']) == (1, True, 7, False) and V() == (3, 7, 0, 1) and 'ret=0,0' in r and (15, 3, 1) in ev(), (st, V(), ev(), r)); h.post('/api/log/clear'); put('away=1'); ck('away on again: nothing to do', ev() == [], ev()); ck('away is stored', hc('NVM').split()[0] == '1', hc('NVM'))
+    put('away=0'); st = S(); ck('away off: the schedule', st['mode'] == 0 and V() == (3, 20.5, 1, 0) and ev(2)[-1] == (15, 3, 0), (st, V(), ev())); h.post('/api/log/clear'); put('away=0'); ck('away off again: nothing to do', ev() == [] and S()['mode'] == 0, ev())
+    put('sp=23'); put('away=1'); st = S(); ck('away ends a manual one', st['mode'] == 1 and not st['override'] and not st['heating'] and V() == (3, 7, 0, 1), (st, V())); put('sp=22'); ck('away: the temperature can still be set', S()['override'] and S()['mode'] == 1 and V() == (1, 22, 1, 1), (S(), V())); put('away=1'); ck('leaving again ends that', not S()['override'] and V() == (3, 7, 0, 1), V())
+    put('sp=22'); put('away=0'); st = S(); ck('coming home keeps the temperature set just before', st['override'] and st['setpoint'] == 22 and st['mode'] == 0 and V() == (1, 22, 1, 0), (st, V())); put('mode=3')
+    put('away=1'); hc('HKSEQ', 'sp=21.5;away=0'); time.sleep(.3); ck('arriving: temperature, then switch', S()['override'] and S()['setpoint'] == 21.5 and S()['mode'] == 0, S()); put('away=1'); hc('HKSEQ', 'away=0;sp=21.5'); time.sleep(.3); ck('arriving: switch, then temperature', S()['override'] and S()['setpoint'] == 21.5 and S()['mode'] == 0, S()); put('away=1'); put('away=0,sp=22'); ck('arriving: both at once', S()['override'] and S()['setpoint'] == 22 and S()['mode'] == 0, S())
+    put('mode=0'); h.post('/api/log/clear'); put('away=1'); st = S(); ck('off wins: leaving', st['off'] and V()[0] == 0 and V()[3] == 0 and ev() == [], (st, V(), ev())); put('away=0'); ck('off wins: arriving', S()['off'] and V()[3] == 0 and ev() == [], (S(), V())); put('away=0,sp=22'); ck('off wins: arriving with a temperature', S()['off'] and not S()['heating'] and not S()['override'], S()); put('mode=1'); put('away=1'); ck('off wins: leaving while manual', S()['mode'] == 2, S()); put('mode=3'); ck('auto after that', V()[0] == 3 and S()['mode'] == 0, V()); put('away=1'); put('mode=3'); ck('auto also ends away', S()['mode'] == 0 and V()[3] == 0, V()); put('away=1'); put('mode=0'); ck('off from away', S()['off'] and V()[3] == 0, V()); put('mode=3')
+    # order
+    hc('HKLOG'); hc('HKSTALL', 'sp=26'); time.sleep(.3); l = hc('HKLOG').split(); ck('no going back to the old value in between', [x for x in l if x.startswith('35=')] == ['35=26'] and V()[1] == 26, l); put('mode=3')
+    for t_, k_ in (('sp=26', '35='), ('away=1', '25='), ('mode=0', '33=')):
+        hc('HKSLOW', t_); time.sleep(.4); l = [x for x in hc('HKLOG').split() if x.startswith(k_)]; ck('written while the state is being reported: %s stays' % t_, len(l) == 1, l); put('mode=3'); put('away=0')
+    hc('HKSTALL', 'away=1'); time.sleep(.3); l = hc('HKLOG').split(); ck('nor for the switch', [x for x in l if x.startswith('25=')] == ['25=1'] and V()[3] == 1, l); hc('HKSTALL', 'mode=0'); time.sleep(.3); l = hc('HKLOG').split(); ck('nor for the mode', [x for x in l if x.startswith('33=')] == ['33=0'], l); put('mode=3')
+    for t_ in ('mode=1,sp=25', 'sp=25', 'mode=3', 'away=1'): h.post('/api/mode', dict(mode=0)); time.sleep(.3); h.post('/api/log/clear'); hc('HKOFF', t_); time.sleep(.3); st = S(); ck('off on the web after ' + t_ + ': off', st['off'] and not st['override'] and st['mode'] == 2 and V()[0] == 0 and V()[3] == 0 and [e for e in ev(9) if e[0] in (3, 15)] == [(15, 0, 2)], (st, V(), ev(9)))
+    h.post('/api/mode', dict(mode=0)); time.sleep(.3); hc('HKLOG'); r = hc('HKFLOOD', 'sp=26'); time.sleep(.5); ck('queue full: not even for a moment', '35=26' not in hc('HKLOG')); ck('queue full: busy, not shown as accepted', 'ret=-1,-70403' in r and S()['setpoint'] == 20.5 and V()[1] == 20.5, (r, S(), V())); r = hc('HKFLOOD', 'away=1'); time.sleep(.5); ck('queue full: the switch too', 'ret=-1,-70403' in r and V()[3] == 0, (r, V())); put('sp=22'); ck('works again after that', S()['setpoint'] == 22 and V() == (1, 22, 1, 0), (S(), V())); put('mode=3')
+    before = hc('SAVE')[0]; hc('NVSFAIL', 1); put('away=1'); ck('cannot be stored: in use all the same, and the menu is not told', S()['mode'] == 1 and hc('SAVE')[0] == before, hc('SAVE')); hc('NVSFAIL', 0); put('away=0')
+    for t_, m_ in (('away=1', 0), ('away=0', 1), ('sp=25', 1), ('mode=1', 0), ('mode=3', 1), ('mode=0', 0)):
+        h.post('/api/mode', dict(mode=1 if t_ == 'away=0' else 0)); time.sleep(.3); h.post('/api/log/clear'); hc('HKMODE', '%s;%d' % (t_, m_)); time.sleep(.3); st = S(); ck('mode %d on the web after %s: that came last' % (m_, t_), st['mode'] == m_ and not st['override'] and [e for e in ev(9) if e[0] in (3, 15)] == [(15, 0, m_)], (st, ev(9)))
+    h.post('/api/mode', dict(mode=0)); time.sleep(.3)
+    # pairing
+    hc('HKOPEN'); time.sleep(.2); ck('opening the page: can be found again', hc('HKINFO').split('|')[10] == '1', hc('HKINFO')); hc('HKREMOVE'); time.sleep(.2); ck('nothing to remove', hc('HKINFO').split('|')[11] == '0' and hc('HKSTAT').startswith('2 '), hc('HKINFO'))
+    hc('HKEV', '1,1'); ck('paired', hc('HKSTAT').startswith("3 '"), hc('HKSTAT')); hc('HKOPEN'); time.sleep(.2); ck('paired: stays closed', hc('HKINFO').split('|')[10] == '1', hc('HKINFO')); hc('HKEV', '3,1'); hc('HKEV', '1,2'); hc('HKEV', '2,1'); ck('one of two removed: still paired', hc('HKSTAT').startswith('3 '), hc('HKSTAT')); hc('HKEV', '2,0'); ck('the last one removed', hc('HKSTAT').startswith("2 '%s'" % code), hc('HKSTAT')); hc('HKEV', '1,1'); hc('HKREMOVE'); time.sleep(.2); ck('removed at the thermostat', hc('HKSTAT') == "4 '' -" and hc('HKINFO').split('|')[11] == '1', hc('HKSTAT')); hc('HKREMOVE'); time.sleep(.2); ck('only once', hc('HKINFO').split('|')[11] == '1', hc('HKINFO')); ck('the heating goes on', S()['mode'] == 0); h.p.kill()
+    def run(**env):
+        x = Host(**env); hc('WIFI', 1, x); hc('HKSTART', 0, x); time.sleep(1); r = hc('HKSTAT', 0, x), hc('HKINFO', 0, x).split('|'), x; return r
+    for env, st_ in ((dict(HAPPAIRED='1'), '3'), (dict(HAPPAIRED='0'), '2'), (dict(HAPINITFAIL='1'), '5'), (dict(HAPSTARTFAIL='1'), '5'), (dict(HKNVSFAIL='1'), '5')):
+        s_, I, x = run(**env); ck('start with %s' % env, s_[0] == st_ and (st_ in '23') == ("'%s'" % I[7] in s_ and I[7] != ''), (s_, I)); ck('the thermostat works anyway (%s)' % env, x.get('/api/status')['mode'] == 0); x.p.kill()
+    s_, I, x = run(HAPPAIRED='1', HAPRESETFAIL='1'); hc('HKREMOVE', 0, x); time.sleep(.2); ck('removing fails: still paired', hc('HKSTAT', 0, x)[0] == '3', hc('HKSTAT', 0, x)); x.p.kill()
+    s_, I, x = run(HKCODE='518-27-934', HKID='AB3D'); ck('keeps its code', I[7:9] == ['518-27-934', 'AB3D'], I); x.p.kill()
+    for c_, i_ in (('518-27-93', 'AB3D'), ('518-27-9341', 'AB3D'), ('51827934', 'AB3D'), ('111-11-111', 'AB3D'), ('000-00-000', 'AB3D'), ('123-45-678', 'AB3D'), ('876-54-321', 'AB3D'), ('518-2x-934', 'AB3D'), ('518+27-934', 'AB3D'), ('518-27-934', 'AB3'), ('518-27-934', 'ab3d'), ('518-27-934', 'AB 3')):
+        s_, I, x = run(HKCODE=c_, HKID=i_); ck('makes a new one instead of %s %s' % (c_, i_), I[7] != c_ and re.fullmatch(r'\d{3}-\d\d-\d{3}', I[7]) and re.fullmatch('[0-9A-Z]{4}', I[8]) and s_[0] == '2', I); x.p.kill()
+    for rnd, want in (('12345678,5,6,7,8', None), ('87654321,9', None), ('0,77777777,42,0,35,10,36', '000-00-042'), ('4200000042,100000043,0,35,10,36', '000-00-043'), ('4194304001,1,2,3,4', '943-04-001')):
+        s_, I, x = run(RANDOM=rnd); ck('random %s' % rnd, (I[7] == want if want else I[7] not in ('123-45-678', '876-54-321')), I); x.p.kill()
+    s_, I, x = run(RANDOM='518,0,9,10,35'); ck('setup id: every kind of character', I[7] == '000-00-518' and I[8] == '09AZ', I); x.p.kill()
+    for v_, w in (('v1.4.2-12-g31b14d5', '1.4.2'), ('1.4', '1.4.0'), ('ad6772a', '1.0.0'), ('7a6b', '1.0.0'), ('2.10.3', '2.10.3'), ('', '1.0.0'), ('vx', '1.0.0')): s_, I, x = run(VER=v_); ck('version %r' % v_, I[2] == w, I[2]); x.p.kill()
+    for d_, w in (('1', '0'), ('0', '1'), ('2', '1')): s_, I, x = run(HKDB=d_); ck('services changed since %s: told once' % d_, I[9] == w, I[9]); x.p.kill()
+    print('%d passed, %d failed' % tuple(n)); sys.exit(1 if n[1] else 0)
+
+def test():
+    h = Host(); time.sleep(0.5); n = [0, 0]
+    def ck(name, cond, info=''):
+        if not cond and os.environ.get('FIRST'): print('FAIL ' + name, info, flush=True); h.p.kill(); os._exit(1)
+        n[0 if cond else 1] += 1; print(('ok   ' if cond else 'FAIL ') + name, '' if cond else info)
+    S = lambda: h.get('/api/status')
+    ck('only the boot event at start', [e['type'] for e in h.get('/api/log')] == [10], h.get('/api/log'))
+    st = S(); ck('no clock: frost protection, time null', st['setpoint'] == 7 and st['away'] and st['time'] is None, st)
+    ck('default schedule disabled at 20', all(not w['enabled'] and w['setpoint'] == 20 for d in h.get('/api/schedule')['days'] for w in d['windows']))
+    c, t = h.post('/api/schedule', week()); ck('schedule saved', c == 200, (c, t))
+    ck('schedule round trip', h.get('/api/schedule') == week(), h.get('/api/schedule'))
+    ck('body > one segment', len(json.dumps(week())) > 37)
+    ck('still frost protection before NTP', S()['setpoint'] == 7)
+    MON = 1764547200  # 2025-12-01 00:00 UTC, Monday
+    at = lambda d, hh, mm=0: h.ctl('CLOCK', MON + d * 86400 + hh * 3600 + mm * 60)
+    at(0, 7); st = S(); ck('Mon 07:00 home 20.5, heating at 18.5', st['setpoint'] == 20.5 and st['heating'] and not st['away'], st)
+    h.ctl('TEMP', 20.4); ck('keeps heating below set point', S()['heating'])
+    h.ctl('TEMP', 20.5); ck('stops at set point', not S()['heating'])
+    h.ctl('TEMP', 20.1); ck('hysteresis holds off', not S()['heating'])
+    h.ctl('TEMP', 19.9); ck('restarts below band', S()['heating'])
+    at(0, 8, 30); st = S(); ck('window end -> away 7', st['setpoint'] == 7 and st['away'] and not st['heating'], st)
+    at(1, 0, 30); ck('wraps midnight (Tue 00:30)', S()['setpoint'] == 18, S())
+    at(1, 1, 0); ck('wrap ends 01:00', S()['setpoint'] == 7, S())
+    at(5, 12); ck('Sat 12:00 weekend window', S()['setpoint'] == 21, S())
+    at(5, 0, 30); ck('Fri night window runs into Sat', S()['setpoint'] == 18, S())
+    at(6, 0, 30); ck('Sun 00:30 no window', S()['setpoint'] == 7, S())
+    at(7, 0, 30); ck('Mon 00:30 not covered by a weekday window', S()['setpoint'] == 7, S())
+    at(7, 22, 30); ck('Mon 22:30 before midnight', S()['setpoint'] == 18, S())
+    at(0, 12)
+    c, t = h.post('/api/override', dict(setpoint=22.5, hours=2)); time.sleep(.2); st = S()
+    ck('override', c == 200 and st['setpoint'] == 22.5 and st['override'] and not st['away'] and 7100 < st['remaining'] <= 7200 and st['heating'], st)
+    h.ctl('CLOCK', MON + 400 * 86400 + 12 * 3600); ck('override survives clock jump', S()['override'])
+    h.ctl('ADV', 7300); st = S(); ck('override expires', not st['override'], st)
+    h.post('/api/override', dict(setpoint=20, hours=1)); time.sleep(.2); ck('override again', S()['override'])
+    h.post('/api/override/clear'); time.sleep(.2); ck('clear override', not S()['override'])
+    h.ctl('TEMP', 10); h.post('/api/override', dict(setpoint=20, hours=1)); time.sleep(.2); ck('heating before fault', S()['heating'])
+    h.ctl('FAIL', 1); time.sleep(1); st = S(); ck('sensor fault -> heating off, temp null', not st['heating'] and st['temp'] is None, st)
+    h.ctl('FAIL', 0); ck('sensor recovers -> heats', S()['heating'])
+    h.ctl('TEMP', 200); time.sleep(1); ck('implausible reading -> heating off', not S()['heating']); h.ctl('TEMP', 19)
+    bad = lambda name, u, o=None, raw=None: ck('rejects ' + name, h.post(u, o, raw)[0] == 400, h.post(u, o, raw))
+    for k, v in [('setpoint', 4.9), ('setpoint', 36), ('setpoint', None), ('setpoint', '20'), ('hours', 0), ('hours', 25), ('hours', None)]:
+        o = dict(setpoint=20, hours=1); o[k] = v; bad('override %s=%r' % (k, v), '/api/override', o)
+    bad('empty body', '/api/override'); bad('garbage', '/api/override', raw=b'{nope'); bad('array', '/api/override', raw=b'[1]'); bad('oversize', '/api/schedule', raw=b'x' * 5000)
+    bad('deep nesting', '/api/schedule', raw=b'[' * 1000)
+    for k, v in [('start_h', 24), ('start_h', -1), ('end_min', 60), ('start_min', 1.5), ('setpoint', 99), ('setpoint', None), ('enabled', 1)]:
+        w = week(); w['days'][1]['windows'][1][k] = v; w['days'][0]['windows'][0]['setpoint'] = 30; bad('schedule %s=%r' % (k, v), '/api/schedule', w)
+    for w in ({}, {'days': []}, {'days': [1, 2]}, {'days': week()['days'] * 2}): bad('schema %.30s' % w, '/api/schedule', w)
+    ck('rejected schedules changed nothing', h.get('/api/schedule') == week())
+    tz = h.get('/api/timezone'); ck('timezones', tz['index'] == 0 and len(tz['names']) == 16 and tz['names'][10] == 'Auckland', tz)
+    ck('set timezone', h.post('/api/timezone', dict(index=10))[0] == 200 and h.get('/api/timezone')['index'] == 10)
+    for i in (16, -1, 1.5, '1', None): bad('timezone %r' % (i,), '/api/timezone', dict(index=i))
+    # settings from the knob menu
+    sv = lambda: h.req('SAVE', '0')[2].decode()
+    ck('timezone: current = stored', sv().split()[1:] == ['10', '10'], sv())
+    h.post('/api/override/clear'); time.sleep(.2); before = h.get('/api/schedule')
+    h.req('MWIN', '1,1,1,9,5,21,40,19.5'); time.sleep(.3); w = h.get('/api/schedule'); want = json.loads(json.dumps(before)); want['days'][1]['windows'][1] = dict(enabled=True, start_h=9, start_min=5, end_h=21, end_min=40, setpoint=19.5)
+    ck('menu: saves that window, leaves the others', w == want and sv()[0] == '1', (w, sv())); e = h.get('/api/log')[0]; ck('menu: logged as the knob', (e['type'], e['src']) == (8, 1), e)
+    h.req('CLOCK', str(MON + 5 * 86400 + 10 * 3600)); h.req('MWIN', '1,1,1,9,0,23,0,22'); h.req('MWIN', '1,0,0,8,0,23,0,21'); time.sleep(.3); ck('menu: takes effect at once', S()['setpoint'] == 22 and not S()['override'], S())
+    h.req('MTZ', '3'); time.sleep(.3); ck('menu: timezone applied and stored', sv() == '1 3 3' and h.get('/api/timezone')['index'] == 3, sv()); e = h.get('/api/log')[0]; ck('menu: timezone logged', (e['type'], e['src'], e['val']) == (13, 1, 3), e)
+    h.req('NVSFAIL', '1'); h.req('MTZ', '4'); time.sleep(.3); ck('menu: timezone store failure reported', sv()[0] == '2', sv()); h.req('MWIN', '0,0,1,1,0,2,0,20'); time.sleep(.3); ck('menu: schedule store failure reported', sv()[0] == '2', sv())
+    h.req('NVSFAIL', '0'); h.req('MTZ', '10'); time.sleep(.3); ck('menu: works again', sv() == '1 10 10', sv())
+    # two sensors
+    pr = lambda x=h: x.req('PRIM', '0')[2].decode(); ev = lambda k=3, x=h: [(e['type'], e['src'], e['val']) for e in x.get('/api/log')[:k]]
+    h.post('/api/override/clear'); h.ctl('CLOCK', MON + 12 * 3600); h.ctl('TEMP', 19); h.post('/api/override', dict(setpoint=21, hours=2)); time.sleep(.4); h.post('/api/log/clear'); st = S()
+    ck('sensors: ambient is the default, floor is the other', st['primary'] == 0 and st['temp'] == 19 and st['alt'] == 23.25 and st['hum'] == 52 and st['heating'] and pr() == '0 -1 0 11', (st, pr()))
+    c, t = h.post('/api/sensor', dict(primary=1)); time.sleep(.2); st = S(); ck('sensors: web selects the floor, at once', c == 200 and st['primary'] == 1 and st['temp'] == 23.25 and st['alt'] == 19 and st['hum'] == 52 and pr() == '1 1 1 11', (c, t, st, pr()))
+    ck('sensors: the heating follows the floor', not st['heating'] and ev(2) == [(2, 255, 233), (14, 0, 1)] or ev(2) == [(2, 255, 232), (14, 0, 1)], (st, ev()))
+    h.ctl('FTEMP', 20.4); st = S(); ck('sensors: floor below the set point: heats', st['heating'] and ev(1) == [(1, 255, 204)], (st, ev()))
+    h.ctl('TEMP', 35); ck('sensors: ambient has no say then', S()['heating']); h.ctl('TEMP', 5); h.ctl('FTEMP', 21); ck('sensors: stops at the floor temperature', not S()['heating']); h.ctl('TEMP', 19); h.ctl('FTEMP', 20)
+    h.post('/api/log/clear'); h.ctl('FFAIL', 1); time.sleep(1); st = S(); ck('sensors: floor fault: heating off, not handed to ambient', not st['heating'] and st['temp'] is None and st['alt'] == 19 and st['hum'] == 52 and pr() == '1 1 1 01', (st, pr()))
+    ck('sensors: the fault is logged once, as the floor', sorted(ev(9)) == [(2, 255, 32768), (9, 255, 1)], ev(9))
+    h.ctl('FFAIL', 0); st = S(); ck('sensors: floor works again: heats, logged', st['heating'] and st['temp'] == 20 and sorted(ev(2)) == [(1, 255, 200), (12, 255, 1)], (st, ev()))
+    h.post('/api/log/clear'); h.ctl('FFAIL', 2); time.sleep(1.5); st = S(); ck('sensors: single misses do not matter', st['heating'] and st['temp'] == 20 and ev() == [], (st, ev())); h.ctl('FFAIL', 0)
+    h.post('/api/log/clear'); h.ctl('FAIL', 1); time.sleep(1); st = S(); ck('sensors: ambient fault: floor heats on, humidity unknown, nothing logged', st['heating'] and st['temp'] == 20 and st['alt'] is None and st['hum'] is None and st['press'] is None and ev() == [], (st, ev()))
+    h.req('MSENS', '0'); time.sleep(.3); st = S(); ck('sensors: menu selects the faulty one: off at once, logged', st['primary'] == 0 and st['temp'] is None and st['alt'] == 20 and not st['heating'] and sorted(ev(9)) == [(2, 255, 32768), (9, 255, 0), (14, 1, 0)] and sv()[0] == '1' and pr() == '0 0 0 01', (st, ev(9), pr()))
+    h.post('/api/log/clear'); h.req('MSENS', '1'); time.sleep(.3); st = S(); ck('sensors: back to the working one: heats, no sensor ok event', st['heating'] and st['temp'] == 20 and sorted(ev(9)) == [(1, 255, 200), (14, 1, 1)], (st, ev(9)))
+    h.ctl('FAIL', 0); time.sleep(.3); ck('sensors: the other one recovering is not logged', len(ev(9)) == 2 and S()['alt'] == 19, ev(9))
+    h.post('/api/log/clear'); h.ctl('FFAIL', 1); h.ctl('FAIL', 1); time.sleep(1); h.req('MSENS', '0'); time.sleep(.3); ck('sensors: both faulty: each is logged when it is primary', [e for e in ev(9) if e[0] != 2] == [(9, 255, 0), (14, 1, 0), (9, 255, 1)] and not S()['heating'], ev(9)); h.ctl('FAIL', 0); h.ctl('FFAIL', 0)
+    h.ctl('FTEMP', 80); time.sleep(1); ck('sensors: implausible floor reading', S()['alt'] is None, S()); h.ctl('FTEMP', 'nan'); time.sleep(1); ck('sensors: not a number', S()['alt'] is None, S()); h.ctl('FTEMP', -25); time.sleep(1); ck('sensors: too cold to be true', S()['alt'] is None, S()); h.ctl('FTEMP', 20); ck('sensors: and back', S()['alt'] == 20, S())
+    for i in (2, -1, .5, '1', None, True): bad('sensor %r' % (i,), '/api/sensor', dict(primary=i))
+    ck('sensors: rejected ones changed nothing', pr().split()[:3] == ['0', '0', '0'], pr())
+    h.req('NVSFAIL', '1'); c, t = h.post('/api/sensor', dict(primary=1)); time.sleep(.2); ck('sensors: web store failure reported, but in use', c == 500 and S()['primary'] == 1, (c, t)); h.req('MSENS', '0'); time.sleep(.3); ck('sensors: menu store failure reported', sv()[0] == '2', sv()); h.req('NVSFAIL', '0'); h.req('MSENS', '1'); time.sleep(.3); ck('sensors: works again', sv()[0] == '1' and pr().split()[:3] == ['1', '1', '1'], (sv(), pr()))
+    for env, want in (({'STORED': '1'}, '1 1 1 11'), ({'STORED': '0'}, '0 0 0 11'), ({'STORED': '7'}, '0 7 0 11'), ({'NOFLOOR': '1'}, '0 -1 0 10'), ({'NOFLOOR': '1', 'STORED': '1'}, '1 1 1 01'), ({'NOBME': '1'}, '0 -1 0 01')):
+        x = Host(**env); time.sleep(.6); ck('sensors: after a restart with %s' % env, pr(x) == want, pr(x))
+        if 'NOFLOOR' in env or 'NOBME' in env: p_ = int(want[0]); e = ev(9, x); ck('sensors: missing one is only a fault if it is primary (%s)' % env, ((9, 255, p_) in e) == (want[-2] == '0') and len([y for y in e if y[0] == 9]) <= 1 and 'null' in json.dumps(x.get('/api/status')), e)
+        x.p.kill()
+    h.req('MSENS', '0'); time.sleep(.3)
+    # modes
+    md = lambda m: h.post('/api/mode', dict(mode=m)); fr = lambda on: h.post('/api/frost', dict(on=on)); nvm = lambda x=h: x.req('NVM', '0')[2].decode(); cb = lambda: h.req('CB', '0')[2].decode().split()[0] == '1'
+    h.post('/api/override/clear'); h.post('/api/schedule', week()); h.ctl('CLOCK', MON + 7 * 3600); h.ctl('TEMP', 18); st = S()
+    ck('mode: schedule and frost protection are the default, nothing stored', (st['mode'], st['off'], st['frost']) == (0, False, True) and nvm() == '-1 -1' and st['setpoint'] == 20.5 and st['heating'] and cb(), (st, nvm()))
+    h.post('/api/log/clear'); c, t = md(2); time.sleep(.2); st = S(); ck('mode: off stops the heating at once', c == 200 and (st['mode'], st['off'], st['heating'], st['override']) == (2, True, False, False) and not cb() and nvm() == '2 -1', (c, t, st, nvm()))
+    ck('mode: logged, without an away event', ev(9) == [(2, 255, 180), (15, 0, 2)], ev(9))
+    h.ctl('TEMP', 7.2); ck('frost: not above', not S()['heating']); h.ctl('TEMP', 6.6); ck('frost: not within the hysteresis', not S()['heating']); h.ctl('TEMP', 6.4); st = S(); ck('frost: heats below', st['heating'] and cb() and st['off'] and st['setpoint'] == 7 and ev(1) == [(1, 255, 64)], (st, ev(1)))
+    h.ctl('TEMP', 6.9); ck('frost: goes on heating up to it', S()['heating']); h.ctl('TEMP', 7); ck('frost: and stops there', not S()['heating'] and not cb()); h.ctl('TEMP', 6); ck('frost: heats again', S()['heating'])
+    h.post('/api/log/clear'); c, t = fr(False); time.sleep(.2); st = S(); ck('frost: switched off while heating: stops at once', c == 200 and not st['heating'] and not cb() and st['frost'] is False and st['off'] and nvm() == '2 0' and ev(9) == [(2, 255, 60), (16, 0, 0)], (c, t, st, ev(9), nvm()))
+    h.ctl('TEMP', -10); ck('off: without frost protection it never heats', not S()['heating'] and not cb()); h.ctl('CLOCK', MON + 22 * 3600 + 1800); ck('off: also in a heating time', not S()['heating']); h.ctl('CLOCK', 0); ck('off: also without a clock', not S()['heating'] and S()['time'] is None and S()['off'], S())
+    c, t = fr(True); time.sleep(.2); st = S(); ck('frost: switched on: heats at once, also without a clock', c == 200 and st['heating'] and st['frost'] and nvm() == '2 1' and cb(), (st, nvm()))
+    h.ctl('FAIL', 1); time.sleep(1); ck('frost: not without a reading', not S()['heating'] and not cb()); h.ctl('FAIL', 0); ck('frost: and with one again', S()['heating']); h.ctl('TEMP', 18); h.ctl('CLOCK', MON + 12 * 3600); h.req('MSENS', '1'); h.ctl('FTEMP', 5); ck('frost: follows the primary sensor', S()['heating']); h.ctl('FTEMP', 20); h.req('MSENS', '0'); time.sleep(.3); ck('frost: and back', not S()['heating'])
+    # manual, in every mode
+    for m in (2, 1, 0):
+        md(m); time.sleep(.2); a = S(); h.req('MMAN', '22.5,90'); time.sleep(.3); st = S(); ck('manual: in mode %d' % m, st['override'] and st['setpoint'] == 22.5 and 5390 < st['remaining'] <= 5400 and st['heating'] and not st['away'] and not st['off'] and st['mode'] == m and cb() and ev(2)[-1] == (3, 1, 225) and nvm().split()[0] == str(m), (st, ev(2)))
+        h.req('MMAN', '19,30'); time.sleep(.3); st = S(); ck('manual: changed, shorter and lower (%d)' % m, st['setpoint'] == 19 and 1790 < st['remaining'] <= 1800 and st['override'], st)
+        h.post('/api/log/clear'); h.ctl('ADV', 1790); ck('manual: still there (%d)' % m, S()['override']); h.ctl('ADV', 20); st = S(); ck('manual: over: back to mode %d' % m, {k: st[k] for k in ('mode', 'off', 'away', 'setpoint', 'override')} == {k: a[k] for k in ('mode', 'off', 'away', 'setpoint', 'override')} and not st['heating'] and not cb(), (a, st)); e = ev(9); ck('manual: the end is logged, no other change (%d)' % m, sorted(e) == [(2, 255, 180), (5, 2, 0)], e)
+        h.req('MMAN', '22,60'); time.sleep(.3); h.req('MSTOP', '0'); time.sleep(.3); st = S(); ck('manual: stopped: back to mode %d' % m, (st['override'], st['off'], st['setpoint'], st['heating']) == (False, m == 2, a['setpoint'], False) and (4, 1, 0) in ev(3), (st, ev(3)))
+        h.post('/api/override', dict(setpoint=21, hours=2)); time.sleep(.3); ck('manual: from the web too (%d)' % m, S()['override'] and S()['heating'])
+        h.req('MMODE', str(m)); time.sleep(.3); st = S(); ck('mode: selecting the same one ends it (%d)' % m, not st['override'] and not st['heating'] and st['mode'] == m and sv()[0] == '1' and (15, 1, m) in ev(3), (st, ev(3)))
+    fr(False); h.req('MMAN', '22,60'); time.sleep(.3); md(2); time.sleep(.3); st = S(); ck('mode: off ends a manual one', st['off'] and not st['override'] and not st['heating'] and not cb(), st); h.req('MMAN', '22,60'); time.sleep(.3); ck('manual: works while off without frost protection', S()['heating'] and cb()); h.ctl('ADV', 3700); st = S(); ck('manual: and is off again after it', st['off'] and not st['heating'] and not cb(), st); fr(True)
+    h.req('MMAN', '99,60'); time.sleep(.3); ck('manual: not above 35', S()['setpoint'] == 35); h.req('MMAN', '-5,60'); time.sleep(.3); ck('manual: not below 5', S()['setpoint'] == 5)
+    h.req('MMODE', '1'); time.sleep(.3); st = S(); ck('mode: away', (st['mode'], st['away'], st['off'], st['setpoint']) == (1, True, False, 7) and nvm().split()[0] == '1', st); h.ctl('CLOCK', MON + 7 * 3600); st = S(); ck('mode: away does not follow the schedule', st['setpoint'] == 7 and not st['heating'], st); fr(False); h.ctl('TEMP', 6); ck('mode: away keeps 7 without frost protection too', S()['heating']); fr(True); h.ctl('TEMP', 18)
+    h.post('/api/log/clear'); md(0); time.sleep(.2); st = S(); ck('mode: back to the schedule', (st['mode'], st['away'], st['setpoint'], st['heating']) == (0, False, 20.5, True) and sorted(ev(9)) == [(1, 255, 180), (15, 0, 0)], (st, ev(9)))
+    h.post('/api/log/clear'); h.ctl('CLOCK', MON + 12 * 3600); ck('mode: the schedule still logs home and away', (7, 2, 0) in ev(3), ev(3)); h.ctl('CLOCK', MON + 7 * 3600); ck('mode: both', (6, 2, 0) in ev(3), ev(3))
+    for m in (3, -1, .5, '1', None, True): bad('mode %r' % (m,), '/api/mode', dict(mode=m))
+    for m in (1, 0, 'on', None): bad('frost %r' % (m,), '/api/frost', dict(on=m))
+    bad('mode without body', '/api/mode'); bad('frost garbage', '/api/frost', raw=b'{'); st = S(); ck('mode: rejected ones changed nothing', (st['mode'], st['frost']) == (0, True) and nvm() == '0 1', (st, nvm()))
+    h.req('NVSFAIL', '1'); c, t = md(2); time.sleep(.2); ck('mode: store failure reported, but in use', c == 500 and S()['off'] and not S()['heating'], (c, t)); c, t = fr(False); ck('frost: store failure reported, but in use', c == 500 and S()['frost'] is False, (c, t)); h.req('MMODE', '1'); time.sleep(.3); ck('mode: menu store failure reported', sv()[0] == '2' and S()['mode'] == 1, sv()); h.req('NVSFAIL', '0'); h.req('MMODE', '2'); time.sleep(.3); ck('mode: works again', sv()[0] == '1' and nvm().split()[0] == '2')
+    h.req('NVSFAIL', '1'); h.req('MFROST', '1'); time.sleep(.3); ck('frost: menu store failure reported', sv()[0] == '2' and S()['frost'], sv()); h.req('NVSFAIL', '0'); h.post('/api/log/clear'); h.req('MFROST', '0'); time.sleep(.3); ck('frost: from the menu', sv()[0] == '1' and nvm() == '2 0' and S()['frost'] is False and ev(1) == [(16, 1, 0)], (sv(), nvm(), ev(1))); h.req('MFROST', '1'); time.sleep(.3); ck('frost: logged as on', ev(1) == [(16, 1, 1)], ev(1))
+    for k in (0, 1): b = h.req('RACE', '%d,300' % k)[2].decode(); ck('off right after a manual request is always off (%s)' % ('menu' if k else 'web'), b == '0', b)
+    for m in (2, 1, 0):
+        h.req('MMODE', '0'); time.sleep(.3); h.post('/api/log/clear'); h.req('STALL', str(m)); time.sleep(.3); st = S(); ck('a manual request older than the mode does nothing, and is not logged (%d)' % m, not st['override'] and st['mode'] == m and [e for e in ev(9) if e[0] in (3, 15)] == [(15, 0, m)], (st, ev(9)))
+    b = h.req('RACE2', '60')[2].decode(); ck('a manual request right after a mode is not lost', b == '0', b); h.req('SPAM', '0')
+    for env, want in (({'MODE': '2'}, (2, True, True)), ({'MODE': '2', 'FROST': '0'}, (2, True, False)), ({'MODE': '1'}, (1, False, True)), ({'MODE': '0', 'FROST': '1'}, (0, False, True)), ({'MODE': '3'}, (0, False, True)), ({'MODE': '-1'}, (0, False, True)), ({'FROST': '0'}, (0, False, False)), ({'FROST': '7'}, (0, False, True))):
+        x = Host(**env); time.sleep(.6); st = x.get('/api/status'); ck('mode: after a restart with %s' % env, (st['mode'], st['off'], st['frost']) == want and not st['override'] and not st['heating'], st)
+        if env.get('MODE') == '2': x.ctl('CLOCK', MON + 7 * 3600); x.post('/api/schedule', week()); x.ctl('TEMP', 5); time.sleep(.5); ck('mode: still off after a restart, frost protection as set (%s)' % env, x.get('/api/status')['heating'] == want[2], x.get('/api/status'))
+        x.p.kill()
+    h.post('/api/log/clear'); h.post('/api/mode', dict(mode=0)); h.post('/api/frost', dict(on=True)); h.req('MSENS', '1'); h.req('MSENS', '0'); time.sleep(.3)
+    st = h.req('GET', '/api/status')[2]; ck('status is complete JSON', st.endswith(b'}') and len(st) < 380, st)
+    h.post('/api/override/clear'); h.ctl('TEMP', 10); h.post('/api/override', dict(setpoint=20, hours=1)); time.sleep(.3); h.ctl('FAIL', 1); time.sleep(1); h.ctl('FAIL', 0); h.req('MTZ', '10'); h.req('MWIN', '0,0,1,1,0,2,0,20'); h.post('/api/override/clear'); time.sleep(.3); h.post('/api/override', dict(setpoint=20, hours=1)); h.ctl('ADV', 4000); time.sleep(.3)
+    time.sleep(.5); log = h.get('/api/log'); kinds = {e['type'] for e in log}
+    ck('log has all expected kinds', kinds >= {1, 2, 3, 4, 5, 8, 9, 12, 13, 14, 15, 16}, kinds); print('     log kinds', sorted(kinds), 'entries', len(log))
+    h.req('SPAM', '500'); log = h.get('/api/log'); ck('log wraps at 128, complete JSON', len(log) == 128 and log[0]['val'] == 65535, len(log))
+    h.post('/api/log/clear'); ck('log clear', len(h.get('/api/log')) == 0)
+    f = h.req('FLOOD', '0')[2]; ck('menu: queue full counts as not saved', f == b'2', f); time.sleep(1); ck('menu: settles', sv().split()[1:] == ['10', '10'], sv())
+    print('%d passed, %d failed' % tuple(n)); h.p.kill(); sys.exit(1 if n[1] else 0)
+
+def serve():
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    page = lambda f, v: re.search(v + r' = R"html\((.*?)\)html"', open(R + f, encoding='utf-8').read(), re.S).group(1).encode()
+    h = Host(); time.sleep(.5)
+    h.ctl('CLOCK', int(time.time())); h.post('/api/schedule', week()); t0 = time.time()
+    static = {'/': ('WebBase.cpp', 'BASE_HTML'), '/logs': ('WebBase.cpp', 'LOGS_HTML'), '/system': ('SystemServer.cpp', 'SYSTEM_HTML')}
+    class X(BaseHTTPRequestHandler):
+        def rep(self, c, t, b, **hd):
+            self.send_response(c); self.send_header('Content-Type', t + ('; charset=utf-8' if 'html' in t else '')); self.send_header('Content-Length', str(len(b)))
+            for k, v in hd.items(): self.send_header(k.replace('_', '-'), v)
+            self.end_headers(); self.wfile.write(b)
+        def do_GET(self):
+            u = self.path.split('?')[0]
+            if u in static: return self.rep(200, 'text/html', page(*static[u]))
+            if u == '/api/system': return self.rep(200, 'application/json', json.dumps(dict(version='1.0', date='Nov 29 2026', time='08:34:00', idf='v5.4.1', partition='factory', uptime_s=int(time.time() - t0) + 98765, reset_reason=1, heap_free=8000000, heap_min=7900000, last_crash='LoadProhibited <test> in task \'x\'')).encode())
+            if u == '/api/logs':
+                b = open(os.path.join(H, 'host.log'), 'rb').read(); s = int((re.search(r'since=(\d+)', self.path) or [0, 0])[1]); return self.rep(200, 'text/plain', b[s:], X_Next=str(len(b)))
+            self.rep(*h.req('GET', u))
+        def do_POST(self):
+            b = self.rfile.read(int(self.headers.get('Content-Length') or 0))
+            if self.path.startswith('/api/system') or self.path.startswith('/api/logs'): return self.rep(200, 'text/plain', b'OK')
+            if self.path.startswith('/ctl/'): _, _, m, v = self.path.split('/'); h.ctl(m, v); return self.rep(200, 'text/plain', b'ok')
+            self.rep(*h.req('POST', self.path, b))
+        def log_message(self, *a): pass
+    print('serving on http://localhost:8099', flush=True); ThreadingHTTPServer(('127.0.0.1', 8099), X).serve_forever()
+
+{'test': test, 'serve': serve, 'homekit': homekit}[sys.argv[1]]()

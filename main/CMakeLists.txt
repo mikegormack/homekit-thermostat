@@ -22,7 +22,10 @@ idf_component_register(SRC_DIRS
                     json
                     app_update
                     esp_app_format
-                    esp_timer)
+                    esp_timer
+                    esp_hap_core
+                    esp_hap_apple_profiles
+                    espressif__mdns)
 
 # WebLog.cpp wraps the panic handler to keep crash details for the /logs and /system pages.
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")
