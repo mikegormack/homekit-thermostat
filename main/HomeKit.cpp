@@ -379,7 +379,6 @@ void HomeKit::update(const ThermostatControl::Status &st)
     // While a request is waiting, the state is from before it. There will be a newer one right after it.
     if (m_started && !m_control.busy())
     {
-        m_off = st.th.off;
         if (!st.th.off)
             m_off_setpoint = NAN;
 
@@ -388,7 +387,11 @@ void HomeKit::update(const ThermostatControl::Status &st)
                                : st.th.mode == Thermostat::Mode::OFF ? MODE_OFF
                                                                               : MODE_AUTO);
         if (!st.th.off)  // the frost protection temperature would make no sense there
-            set_float(m_setpoint, round_tenth(st.th.setpoint));
+        {
+            // In Auto it is the one that can be changed there
+            bool scheduled = !st.th.override_active && !isnan(st.th.schedule_setpoint);
+            set_float(m_setpoint, round_tenth(scheduled ? st.th.schedule_setpoint : st.th.setpoint));
+        }
         if (st.main().ok)
             set_float(m_temperature, round_tenth(st.main().temperature));
         if (st.ambient().ok)
@@ -410,7 +413,7 @@ int HomeKit::write_thermostat(hap_write_data_t data[], int count, void *priv, vo
 {
     HomeKit *self = static_cast<HomeKit *>(priv);
     int      ret  = HAP_SUCCESS;
-    auto     mode = ThermostatControl::Remote::NONE;
+    auto     mode = ThermostatControl::Remote::SETPOINT;
     float    sp   = NAN;
 
     xSemaphoreTake(self->m_lock, portMAX_DELAY);
@@ -436,11 +439,15 @@ int HomeKit::write_thermostat(hap_write_data_t data[], int count, void *priv, vo
         }
     }
 
-    bool known = mode != ThermostatControl::Remote::NONE || !isnan(sp);
+    bool known = mode != ThermostatControl::Remote::SETPOINT || !isnan(sp);
     if (known)
     {
-        bool off_after = mode == ThermostatControl::Remote::OFF || (mode == ThermostatControl::Remote::NONE && self->m_off);
-        if (off_after && !isnan(sp))
+        // What a temperature means depends on the mode that the Home app shows
+        const uint32_t shown = hap_char_get_val(self->m_target_mode)->u;
+        const bool     alone = mode == ThermostatControl::Remote::SETPOINT;
+        if (alone && shown == MODE_AUTO)
+            mode = ThermostatControl::Remote::SCHEDULE_SETPOINT;
+        if (!isnan(sp) && (mode == ThermostatControl::Remote::OFF || (alone && shown == MODE_OFF)))
             self->m_off_setpoint = sp;
         if (self->m_control.request_remote(LogSrc::HOMEKIT, mode, sp, self->m_off_setpoint))
         {

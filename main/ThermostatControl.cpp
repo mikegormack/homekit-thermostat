@@ -12,9 +12,6 @@ static const char *NVS_PRIMARY = "primary";
 static const char *NVS_MODE    = "mode";
 static const char *NVS_FROST   = "frost";
 
-// A scene of the Home app sets mode and temperature, possibly one after the other
-static constexpr TickType_t REMOTE_TOGETHER = pdMS_TO_TICKS(1000);
-
 static uint16_t tenths(float v)
 {
     return (uint16_t)(int16_t)lroundf(v * 10.0f);
@@ -307,15 +304,17 @@ void ThermostatControl::handle(const Request &r)
     }
 }
 
+void ThermostatControl::store_setpoint(LogSrc src, float setpoint)
+{
+    if (!m_th.set_schedule_setpoint(setpoint))
+        return;
+    m_th.save();
+    m_log.add(src, LogEvt::SCHED_SAVED, tenths(setpoint));
+}
+
 void ThermostatControl::handle_remote(const Request &r)
 {
     const Remote mode = (Remote)r.idx;
-
-    // Right after the schedule was selected, the set point belongs to that and not to a change of it.
-    if (mode == Remote::NONE && m_remote_schedule_set && xTaskGetTickCount() - m_remote_schedule < REMOTE_TOGETHER)
-        return;
-    m_remote_schedule_set = mode == Remote::SCHEDULE;
-    m_remote_schedule     = xTaskGetTickCount();
 
     xSemaphoreTake(m_save_mutex, portMAX_DELAY);
     const Thermostat::Status cur = m_th.get_status();
@@ -328,12 +327,22 @@ void ThermostatControl::handle_remote(const Request &r)
         Thermostat::Mode m = mode == Remote::OFF ? Thermostat::Mode::OFF : Thermostat::Mode::SCHEDULE;
         if (cur.mode != m || cur.override_active)
             apply_mode_locked(r.src, m, false);
+        if (mode == Remote::SCHEDULE && !isnan(r.value))
+            store_setpoint(r.src, r.value);
     }
-    else if (!(mode == Remote::NONE && cur.off) && !(mode == Remote::MANUAL && isnan(r.value) && cur.override_active))
+    else if (mode == Remote::SCHEDULE_SETPOINT && !cur.off && !cur.override_active)
+    {
+        store_setpoint(r.src, r.value);
+    }
+    else if (!(mode != Remote::MANUAL && cur.off) && !(mode == Remote::MANUAL && isnan(r.value) && cur.override_active))
     {
         float sp = r.value;
         if (isnan(sp))
-            sp = !cur.off && !cur.away ? cur.setpoint : cur.off && !isnan(r.hours) ? r.hours : REMOTE_SETPOINT;
+        {
+            sp = cur.off ? r.hours : cur.away ? cur.schedule_setpoint : cur.setpoint;
+            if (isnan(sp))
+                sp = REMOTE_SETPOINT;
+        }
         float hours = REMOTE_HOURS;
         if (cur.override_active && cur.override_remaining_s > hours * 3600.0f)
             hours = cur.override_remaining_s / 3600.0f;

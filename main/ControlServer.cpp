@@ -320,7 +320,7 @@ static const char *EVENTS_HTML = R"html(<!DOCTYPE html>
       const ts = e.ts > 1600000000 ? fmtDate(e.ts) : '--';   // before the first NTP sync
       const name = EVT[e.type] || ('type ' + e.type);
       let extra = '';
-      if (e.type >= 1 && e.type <= 3) {
+      if ((e.type >= 1 && e.type <= 3) || (e.type === 8 && e.val)) {
         const t = e.val > 32767 ? e.val - 65536 : e.val;
         if (t !== -32768) extra = ' (' + (t / 10).toFixed(1) + '°C)';   // no reading
       } else if (e.type === 9 || e.type === 12 || e.type === 14) {

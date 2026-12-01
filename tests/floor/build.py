@@ -16,9 +16,14 @@ typedef int esp_err_t;
 ''', 'esp_log.h': '''#pragma once
 typedef enum {ESP_LOG_NONE, ESP_LOG_ERROR, ESP_LOG_WARN, ESP_LOG_INFO} esp_log_level_t;
 #define ESP_LOGI(t, ...) ((void)(t))
+#define ESP_LOGW(t, ...) ((void)(t), warned = 1)
+extern int warned;
 esp_log_level_t esp_log_level_get(const char *); void esp_log_level_set(const char *, esp_log_level_t);
 ''', 'esp_check.h': '''#pragma once
 #define ESP_RETURN_ON_FALSE(a, e, t, m) do { if (!(a)) return e; } while (0)
+''', 'esp_timer.h': '''#pragma once
+#include <stdint.h>
+int64_t esp_timer_get_time(void);
 ''', 'driver/i2c_master.h': '''#pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -41,5 +46,12 @@ def run(src, exe):
     return subprocess.run([exe], capture_output=True, text=True, timeout=60)
 
 
+def run_mock(src, exe):
+    r = subprocess.run(['gcc', '-std=gnu17', '-O1', '-g', '-Wall', '-Wextra', '-Wno-unused-parameter', '-I' + O + '/stub', '-I' + R + 'include', src, B + '/test_mock.c', '-lm', '-static', '-o', exe], capture_output=True, text=True)
+    if r.returncode or r.stderr: print(r.stderr)
+    if r.returncode: return None
+    return subprocess.run([exe], capture_output=True, text=True, timeout=60)
+
+
 if __name__ == '__main__':
-    t = run(R + 'floor_sensor.c', O + '/test.exe'); print(t.stdout); sys.exit(t.returncode)
+    t = run(R + 'floor_sensor.c', O + '/test.exe'); m = run_mock(R + 'floor_sensor_mock.c', O + '/test_mock.exe'); print(t.stdout); print(m.stdout); sys.exit(t.returncode or m.returncode)

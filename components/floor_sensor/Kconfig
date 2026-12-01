@@ -1,0 +1,10 @@
+menu "Floor sensor"
+
+    config FLOOR_SENSOR_MOCK
+        bool "Simulate the floor sensor"
+        default n
+        help
+            For development without the floor sensor hardware: the readings are made up, and go slowly up and
+            down between 18 and 24 degrees. Not for a thermostat that switches a heating.
+
+endmenu

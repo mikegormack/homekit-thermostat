@@ -22,7 +22,7 @@ enum class LogEvt : uint8_t {
     OVERRIDE_END   = 0x05,  // override ran out, back to the mode
     MODE_HOME      = 0x06,  // by the schedule
     MODE_AWAY      = 0x07,
-    SCHED_SAVED    = 0x08,
+    SCHED_SAVED    = 0x08,  // value = set point of all windows, 0.1 degC, or 0 = changed in another way
     SENSOR_FAULT   = 0x09,  // no usable reading from the primary sensor (value), heating forced off
     BOOT           = 0x0A,  // value = esp_reset_reason_t
     CRASH          = 0x0B,  // value = esp_reset_reason_t

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "floor_sensor.h"
+int warned;
 #include "esp_log.h"
 
 struct i2c_dev { int addr; uint32_t hz; };

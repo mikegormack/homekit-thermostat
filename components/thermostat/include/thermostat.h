@@ -44,6 +44,8 @@ public:
         Mode     mode;
         bool     frost;       // setting: frost protection while off
         bool     off;         // off now, so without frost protection the set point has no effect
+        float    schedule_setpoint;  // of the window of the schedule that is active, or else starts next, whatever
+                                     // the mode is. NAN = there is none
     };
 
     using HeatingCb = std::function<void(bool heating_on)>;
@@ -68,6 +70,9 @@ public:
     void       set_window(DayType day, int idx, const TimeWindow &w);
     TimeWindow get_window(DayType day, int idx) const;
 
+    // Of all windows that are enabled. Returns true if that changed anything, which is then to be saved.
+    bool set_schedule_setpoint(float setpoint);
+
     // Takes effect with the next update(). set_mode() ends an override: "off" has to mean off. Unless it is
     // to be kept, e.g. because the away mode ends when someone comes home, who may have set it already.
     void set_mode(Mode mode, bool keep_override = false);
@@ -91,6 +96,7 @@ private:
     bool       m_away;
     bool       m_heating;
     float      m_setpoint;
+    float      m_schedule_setpoint;
     HeatingCb  m_cb;
     SemaphoreHandle_t m_mutex;
     SemaphoreHandle_t m_save_mutex;
@@ -104,4 +110,6 @@ private:
     bool  evaluate(const float *temp);
     float resolve_setpoint(int hour, int minute, int wday, bool time_valid, bool &out_away, bool &out_heat) const;
     bool  window_active(const TimeWindow &w, int h, int min, bool from_yesterday) const;
+    const TimeWindow *active_window(int h, int min, int wday) const;
+    const TimeWindow *next_window(int h, int min, int wday) const;
 };

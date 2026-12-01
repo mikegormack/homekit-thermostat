@@ -49,6 +49,7 @@ int hap_char_update_val(hap_char_t *hc, hap_val_t *v)
     C(hc)->val = *v; if (ch) { C(hc)->changes++; char t[64]; if (C(hc)->fmt == 'f') snprintf(t, 64, "%s=%g ", C(hc)->type.c_str(), v->f); else snprintf(t, 64, "%s=%u ", C(hc)->type.c_str(), C(hc)->fmt == 'b' ? v->b : v->u); if (g_hap_log.size() < 20000) g_hap_log += t; }
     return 0;
 }
+const hap_val_t *hap_char_get_val(hap_char_t *c) { return &C(c)->val; }
 const char *hap_char_get_type_uuid(hap_char_t *c) { return C(c)->type.c_str(); }
 void hap_set_setup_code(const char *c) { g_code = c; }
 int hap_set_setup_id(const char *c) { g_id = c; return 0; }

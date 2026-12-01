@@ -129,7 +129,7 @@ hap_acc_t *hap_acc_create(hap_acc_cfg_t *); int hap_acc_add_serv(hap_acc_t *, ha
 int hap_serv_add_char(hap_serv_t *, hap_char_t *); hap_char_t *hap_serv_get_char_by_uuid(hap_serv_t *, const char *);
 void hap_serv_set_priv(hap_serv_t *, void *); void hap_serv_set_write_cb(hap_serv_t *, hap_serv_write_t); void hap_serv_set_read_cb(hap_serv_t *, hap_serv_read_t); void hap_serv_mark_primary(hap_serv_t *);
 void hap_char_add_valid_vals(hap_char_t *, const uint8_t *, size_t); void hap_char_int_set_constraints(hap_char_t *, int, int, int); void hap_char_float_set_constraints(hap_char_t *, float, float, float);
-int hap_char_update_val(hap_char_t *, hap_val_t *); const char *hap_char_get_type_uuid(hap_char_t *);
+int hap_char_update_val(hap_char_t *, hap_val_t *); const hap_val_t *hap_char_get_val(hap_char_t *); const char *hap_char_get_type_uuid(hap_char_t *);
 void hap_set_setup_code(const char *); int hap_set_setup_id(const char *); void hap_register_event_handler(hap_event_handler_t); int hap_get_paired_controller_count();
 int hap_reset_pairings(); void hap_pair_setup_re_enable(void); int hap_update_config_number();
 extern "C" char *esp_hap_get_setup_payload(char *, char *, bool, hap_cid_t);

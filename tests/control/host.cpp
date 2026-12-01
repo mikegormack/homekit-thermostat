@@ -197,6 +197,12 @@ int main()
             g_hkstall = 1; c.request_refresh(); while (g_hkstall != 2) std::this_thread::yield(); g_hap_log.clear(); hap_put(u); g_hkstall = 0; }
         else if (M == "HKOFF") {  // off on the web page while a write from the Home app waits in the queue
             g_stall = 1; c.request_refresh(); while (g_stall != 2) std::this_thread::yield(); hap_put(u); c.set_mode(LogSrc::WEB, Thermostat::Mode::OFF); g_stall = 0; }
+        else if (M == "HKPRE") {  // something else happens just before a write from the Home app, which does not show it yet
+            char w[32]; int kind; sscanf(u, "%d;%31s", &kind, w); g_stall = 1; c.request_refresh(); while (g_stall != 2) std::this_thread::yield();
+            if (kind == 0) c.request_override(LogSrc::KNOB, 23, 1); else if (kind == 1) c.request_clear(LogSrc::KNOB); else c.set_mode(LogSrc::WEB, Thermostat::Mode::OFF);
+            hap_put(w); g_stall = 0; }
+        else if (M == "STOREDSP") { static Thermostat t2; t2.load(); out = ""; for (int d = 0; d < 2; d++) for (int i = 0; i < 2; i++) out += std::to_string(t2.get_window((Thermostat::DayType)d, i).setpoint) + " "; }
+        else if (M == "COMMITS") out = std::to_string(g_commits.load());
         else if (M == "HKMODE") {  // another mode on the web page while a write from the Home app waits
             char w[32]; int md; sscanf(u, "%31[^;];%d", w, &md); g_stall = 1; c.request_refresh(); while (g_stall != 2) std::this_thread::yield(); hap_put(w); c.set_mode(LogSrc::WEB, (Thermostat::Mode)md); g_stall = 0; }
         else if (M == "HKSLOW") {  // a write from the Home app while the state is just being reported

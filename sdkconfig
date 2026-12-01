@@ -2484,6 +2484,12 @@ CONFIG_WIFI_PROV_STA_ALL_CHANNEL_SCAN=y
 # end of Wi-Fi Provisioning Manager
 
 #
+# Floor sensor
+#
+CONFIG_FLOOR_SENSOR_MOCK=y
+# end of Floor sensor
+
+#
 # HomeKit
 #
 # CONFIG_HAP_MFI_ENABLE is not set

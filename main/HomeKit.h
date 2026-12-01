@@ -12,7 +12,9 @@
 // The thermostat in Apple's Home app: a thermostat with humidity, and a switch for "away".
 //
 //   Target mode   Off = off, Auto = the schedule, Heat = a manual set point is active
-//   Temperature   starts a manual set point, except while off: then it is kept for when Heat is selected
+//   Temperature   in Auto: the set point of the schedule, for all windows that are enabled, and permanently. What
+//                 is shown is the one of the active window or of the next one, also while away.
+//                 In Heat: the manual set point. While off: kept for when Heat is selected
 //   Away          the away mode. Does nothing while off
 //
 // What these mean for the heating is decided in ThermostatControl, see there.
@@ -42,7 +44,6 @@ private:
     std::atomic<bool>            m_paired{false};
     std::atomic<bool>            m_temperature_ok{false};
     std::atomic<bool>            m_humidity_ok{false};
-    std::atomic<bool>            m_off{false};
     std::atomic<bool>            m_open_wanted{false};
     std::atomic<bool>            m_remove_wanted{false};
     float                        m_off_setpoint;  // written while off, NAN = none

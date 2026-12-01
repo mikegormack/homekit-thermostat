@@ -1,4 +1,5 @@
 #include "thermostat.h"
+#include <math.h>
 #include <string.h>
 #include "nvs.h"
 #include "esp_log.h"
@@ -13,7 +14,7 @@ static constexpr time_t TIME_VALID_AFTER = 1700000000;  // earlier: the clock ha
 static constexpr float  DEFAULT_SETPOINT = 20.0f;
 
 Thermostat::Thermostat()
-    : m_away(false), m_heating(false), m_setpoint(AWAY_SETPOINT),
+    : m_away(false), m_heating(false), m_setpoint(AWAY_SETPOINT), m_schedule_setpoint(NAN),
       m_override_until(0), m_override_setpoint(0.0f), m_mode(Mode::SCHEDULE), m_frost(true)
 {
     memset(m_windows, 0, sizeof(m_windows));
@@ -51,6 +52,25 @@ Thermostat::TimeWindow Thermostat::get_window(DayType day, int idx) const
     TimeWindow w = m_windows[(int)day][idx];
     xSemaphoreGive(m_mutex);
     return w;
+}
+
+bool Thermostat::set_schedule_setpoint(float setpoint)
+{
+    bool changed = false;
+    xSemaphoreTake(m_mutex, portMAX_DELAY);
+    for (auto &day : m_windows)
+        for (auto &w : day)
+            if (w.enabled && w.setpoint != setpoint) {
+                w.setpoint = setpoint;
+                changed    = true;
+            }
+    if (changed) {  // visible at once; heating follows on the next update()
+        m_schedule_setpoint = setpoint;
+        if (m_mode == Mode::SCHEDULE && m_override_until == 0 && !m_away)
+            m_setpoint = setpoint;
+    }
+    xSemaphoreGive(m_mutex);
+    return changed;
 }
 
 void Thermostat::set_mode(Mode mode, bool keep_override)
@@ -107,6 +127,7 @@ Thermostat::Status Thermostat::get_status() const
     s.mode                 = m_mode;
     s.frost                = m_frost;
     s.off                  = m_mode == Mode::OFF && !s.override_active;
+    s.schedule_setpoint    = m_schedule_setpoint;
     xSemaphoreGive(m_mutex);
     return s;
 }
@@ -128,6 +149,42 @@ bool Thermostat::window_active(const TimeWindow &w, int h, int min, bool from_ye
     if (start <= end)
         return now >= start && now < end;
     return now >= start;  // wraps midnight
+}
+
+static bool is_weekend(int wday)
+{
+    return wday % 7 == 0 || wday % 7 == 6;
+}
+
+const Thermostat::TimeWindow *Thermostat::active_window(int hour, int minute, int wday) const
+{
+    for (int back = 0; back <= 1; back++) {
+        for (const TimeWindow &w : m_windows[is_weekend(wday + 7 - back)])
+            if (window_active(w, hour, minute, back == 1))
+                return &w;
+    }
+    return nullptr;
+}
+
+// The one that starts next. One that ends when it starts is never active, so that does not count.
+const Thermostat::TimeWindow *Thermostat::next_window(int hour, int minute, int wday) const
+{
+    for (int ahead = 0; ahead < 7; ahead++) {
+        const TimeWindow *next  = nullptr;
+        int               first = 0;
+        for (const TimeWindow &w : m_windows[is_weekend(wday + ahead)]) {
+            int start = w.start_h * 60 + w.start_min;
+            if (!w.enabled || start == w.end_h * 60 + w.end_min || (ahead == 0 && start <= hour * 60 + minute))
+                continue;
+            if (!next || start < first) {
+                next  = &w;
+                first = start;
+            }
+        }
+        if (next)
+            return next;
+    }
+    return nullptr;
 }
 
 // out_heat = false: no heating at all, whatever the temperature
@@ -158,20 +215,9 @@ float Thermostat::resolve_setpoint(int hour, int minute, int wday, bool time_val
         return AWAY_SETPOINT;
     }
 
-    for (int back = 0; back <= 1; back++) {
-        int     d   = (wday + 7 - back) % 7;
-        DayType day = (d == 0 || d == 6) ? DayType::WEEKEND : DayType::WEEKDAY;
-        for (int i = 0; i < MAX_WINDOWS; i++) {
-            const TimeWindow &w = m_windows[(int)day][i];
-            if (window_active(w, hour, minute, back == 1)) {
-                out_away = false;
-                return w.setpoint;
-            }
-        }
-    }
-
-    out_away = true;
-    return AWAY_SETPOINT;
+    const TimeWindow *w = active_window(hour, minute, wday);
+    out_away = !w;
+    return w ? w->setpoint : AWAY_SETPOINT;
 }
 
 bool Thermostat::update(float current_temp)
@@ -200,6 +246,11 @@ bool Thermostat::evaluate(const float *temp)
     bool heat      = false;
     m_setpoint     = resolve_setpoint(t.tm_hour, t.tm_min, t.tm_wday, now_t >= TIME_VALID_AFTER, new_away, heat);
     m_away         = new_away;
+
+    const TimeWindow *w = active_window(t.tm_hour, t.tm_min, t.tm_wday);
+    if (!w)
+        w = next_window(t.tm_hour, t.tm_min, t.tm_wday);
+    m_schedule_setpoint = w ? w->setpoint : NAN;
 
     bool new_heating = m_heating;
     if (!temp || !heat) {

@@ -72,11 +72,14 @@ public:
     void request_refresh();  // re-evaluate now, e.g. after the schedule or timezone changed
 
     // From HomeKit, which knows no time limit and no away mode. false: not taken, the queue is full.
-    //   OFF, SCHEDULE   that mode. A set point that comes with it is ignored: the mode has its own
-    //   MANUAL          set point for REMOTE_HOURS (at least as long as one that is active), in any mode
-    //   NONE            only the set point: the same, but nothing happens while off
+    //   OFF        that mode. A set point that comes with it is ignored
+    //   SCHEDULE   that mode. A set point that comes with it is stored in the schedule, for all enabled windows
+    //   MANUAL     set point for REMOTE_HOURS (at least as long as one that is active), in any mode
+    //   SETPOINT   only the set point: as for MANUAL, but nothing happens while off
+    //   SCHEDULE_SETPOINT   only the set point: as for SCHEDULE, also while away. But if a manual one has become
+    //              active since, or it is off, as for SETPOINT: the schedule is not changed by mistake
     // NAN = no set point. off_setpoint is the one for MANUAL if it was off and none is given.
-    enum class Remote : uint8_t { NONE, OFF, MANUAL, SCHEDULE };
+    enum class Remote : uint8_t { SETPOINT, OFF, MANUAL, SCHEDULE, SCHEDULE_SETPOINT };
     bool request_remote(LogSrc src, Remote mode, float setpoint, float off_setpoint);
 
     // Away mode on (from the schedule, ending an override) or off (back to the schedule, keeping an override).
@@ -123,8 +126,6 @@ private:
     std::atomic<Sensor>    m_primary{Sensor::AMBIENT};
     std::atomic<uint32_t>  m_mode_changes{0};  // requested
     std::atomic<int>       m_waiting{0};       // requests in the queue
-    TickType_t             m_remote_schedule = 0;      // when it was selected remotely
-    bool                   m_remote_schedule_set = false;
 
     int        m_failures[NUM_SENSORS] = {};  // consecutive
     bool       m_fault_logged   = false;  // of the primary sensor
@@ -135,6 +136,7 @@ private:
     bool        apply_mode(LogSrc src, Thermostat::Mode mode);
     bool        apply_mode_locked(LogSrc src, Thermostat::Mode mode, bool keep_override);
     void        handle_remote(const Request &r);
+    void        store_setpoint(LogSrc src, float setpoint);
     void        handle_away(const Request &r);
     void        send_save(const Request &r);
     void        handle(const Request &r);

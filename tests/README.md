@@ -11,7 +11,7 @@ They run on the PC and use the real source files of the thermostat. Only what is
 | `control` | Thermostat, schedule, modes, sensors, web pages | FreeRTOS, flash storage, sensors, web server |
 | `homekit` | HomeKit, together with the thermostat | The same, and the HomeKit SDK |
 | `wifi` | WiFi connection and setup | WiFi driver and provisioning manager |
-| `floor` | Floor sensor driver | I2C bus with the converter |
+| `floor` | Floor sensor driver, and the simulated floor sensor | I2C bus with the converter |
 
 Not tested: the real display, WiFi, Bluetooth, the relays, memory use, and pairing with a phone.
 
