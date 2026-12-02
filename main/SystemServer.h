@@ -1,11 +1,14 @@
 #pragma once
 
 #include <esp_http_server.h>
+#include <functional>
 
 // /system page: firmware and runtime status, restart.
 class SystemServer
 {
 public:
+    std::function<const char *()> rtc;  // state of the real-time clock
+
     void start(httpd_handle_t server);  // register handlers on a shared httpd
 
 private:

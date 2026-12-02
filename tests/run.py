@@ -19,6 +19,8 @@ SUITES = {
     'homekit': [['control/build.py'], ['control/harness.py', 'homekit']],
     'wifi': [['wifi/build.py']],
     'floor': [['floor/build.py']],
+    'trend': [['trend/build.py']],
+    'rtc': [['rtc/build.py']],
 }
 
 

@@ -19,6 +19,7 @@ extern "C"
 	esp_err_t app_wifi_handler_start(TickType_t ticks_to_wait);
 	bool      wifi_handler_is_connected(void);
 	void      wifi_handler_get_info(wifi_info_t* out);  // from a cache, never blocks
+	void      wifi_handler_on_time_sync(void (*cb)(void));  // NTP has set the clock; called from its task. Set it before the start
 	void      wifi_handler_update_rssi(void);           // refreshes the signal strength in it; may block
 
 	// Wi-Fi setup (BLE provisioning). These return at once; follow the progress with wifi_prov_get_status().

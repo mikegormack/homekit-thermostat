@@ -40,8 +40,10 @@
 #include "ControlServer.h"
 #include "EventLog.h"
 #include "HomeKit.h"
+#include "SystemClock.h"
 #include "SystemServer.h"
 #include "ThermostatControl.h"
+#include "TrendLog.h"
 #include "Timezones.h"
 #include "WebBase.h"
 #include "WebLog.h"
@@ -505,6 +507,8 @@ static EventLog          s_event_log;
 static Thermostat        s_thermostat;
 static ThermostatControl s_control(s_thermostat, s_event_log);
 static HomeKit           s_homekit(s_control);
+static TrendLog          s_trend;
+static SystemClock       s_clock;
 static WebBase           s_web;
 static SystemServer      s_system_server;
 static ControlServer     s_control_server;
@@ -557,7 +561,9 @@ static void thermostat_start(void)
 
     s_control.on_update = [](const ThermostatControl::Status &st) {
         update_homescreen(st);
+        s_clock.update();
         s_homekit.update(st);
+        s_trend.update(st);
     };
     s_control.start(bme280, floor_sensor);
 }
@@ -692,6 +698,14 @@ static void menu_init(void)
 static void web_start(void)
 {
     s_control_server.status         = []() { return s_control.status(); };
+    s_control_server.time_from_rtc  = []() { return s_clock.source() == SystemClock::Source::RTC; };
+    s_system_server.rtc             = []() -> const char * {
+        switch (s_clock.rtc()) {
+            case SystemClock::Rtc::OK:   return s_clock.backup() ? "running" : "running, but without backup supply";
+            case SystemClock::Rtc::LOST: return "no time, waiting for NTP";
+            default:                     return "not found";
+        }
+    };
     s_control_server.override_set   = [](float sp, float hours) { s_control.request_override(LogSrc::WEB, sp, hours); };
     s_control_server.override_clear = []() { s_control.request_clear(LogSrc::WEB); };
     s_control_server.sched_get      = [](int day, int idx) {
@@ -729,6 +743,11 @@ static void web_start(void)
     };
     s_control_server.log_get   = [](char *buf, int len) { return s_event_log.toJson(buf, len); };
     s_control_server.log_clear = []() { s_event_log.clear(); };
+    s_control_server.trend_get   = [](int hours, size_t *len) { return s_trend.json(hours, len); };
+    s_control_server.trend_csv   = [](int hours, const std::function<bool(const char *, size_t)> &send) {
+        return s_trend.csv(hours, send);
+    };
+    s_control_server.trend_clear = []() { s_trend.clear(); };
 
     s_web.start();
     if (!s_web.getHandle())
@@ -915,6 +934,16 @@ extern "C" void app_main(void)
     i2c_master_bus_handle_t sensor_bus = NULL;
     ESP_ERROR_CHECK(i2c_new_master_bus(&sensor_bus_conf, &sensor_bus));
 
+    // First of all: the schedule and the event log need the time
+    ESP_LOGI(TAG, "Initialize real-time clock");
+    rv3028_handle_t rtc        = NULL;
+    bool            rtc_backup = false;
+    if (rv3028_init(sensor_bus, &rtc, &rtc_backup) != ESP_OK) {
+        ESP_LOGW(TAG, "No real-time clock found");
+    }
+    s_clock.begin(rtc, rtc_backup);
+    wifi_handler_on_time_sync([]() { s_clock.on_ntp_sync(); });
+
     ESP_LOGI(TAG, "Initialize BME280");
     const bme280_config_t bme280_cfg = {
         .bus      = sensor_bus,
@@ -997,6 +1026,7 @@ extern "C" void app_main(void)
     timezone_init();
     s_thermostat.load();  // before the screens, which show and edit the schedule
     s_control.load();
+    s_trend.load();
 
     bool net_ok = app_wifi_handler_init();
 

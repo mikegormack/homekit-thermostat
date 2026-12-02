@@ -12,6 +12,8 @@ They run on the PC and use the real source files of the thermostat. Only what is
 | `homekit` | HomeKit, together with the thermostat | The same, and the HomeKit SDK |
 | `wifi` | WiFi connection and setup | WiFi driver and provisioning manager |
 | `floor` | Floor sensor driver, and the simulated floor sensor | I2C bus with the converter |
+| `rtc` | Real-time clock driver, and setting the time from it | The chip with its EEPROM and supercap, I2C bus |
+| `trend` | Recording of the trends, and their export | The flash, also with power cuts, and the clock |
 
 Not tested: the real display, WiFi, Bluetooth, the relays, memory use, and pairing with a phone.
 
@@ -27,6 +29,8 @@ The web pages can be tried in a browser, with the real code behind them:
 
     python tests/control/build.py
     python tests/control/harness.py serve
+
+Set `SEED=30` before that to get 30 days of made-up trends.
 
 ## Testing the tests
 

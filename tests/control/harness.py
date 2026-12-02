@@ -43,7 +43,7 @@ def homekit():
     val = lambda: {k: v[0] for k, v in json.loads(hc('HKGET')).items()}; V = lambda: (lambda v: (v['33'], v['35'], v['F'], v['25']))(val())
     S = lambda: h.get('/api/status'); ev = lambda k=3: [(e['type'], e['src'], e['val']) for e in h.get('/api/log')[:k]]
     MON = 1764547200; WK = week()
-    h = Host(); time.sleep(.4)
+    h = Host(); h.req("URIS", "0"); time.sleep(.4)
     ck('not started without Wi-Fi', hc('HKSTAT') == "0 '' -" and hc('HKINFO').startswith('|'), hc('HKSTAT')); hc('HKSTART'); time.sleep(.4); ck('waits for Wi-Fi', hc('HKSTAT') == "0 '' -" and hc('HKINFO').startswith('|'), hc('HKINFO')); hc('HKOPEN'); hc('HKREMOVE')
     hc('WIFI', 1); time.sleep(.8); I = hc('HKINFO').split('|'); ck('starts with it, not paired', hc('HKSTAT').startswith("2 '") and I[0] == 'Thermostat' and I[1] == '246F28A1B2C3' and I[2] == '1.0.0' and I[3:6] == ['9', '2', '16'], (hc('HKSTAT'), I))
     ck('own network name', I[6] == 'thermostat-a1b2c3', I); code, sid = I[7], I[8]; ck('setup code', re.fullmatch(r'\d{3}-\d\d-\d{3}', code) and re.fullmatch('[0-9A-Z]{4}', sid) and hc('HKSTAT') == "2 '%s' 25" % code, (code, sid, hc('HKSTAT')))
@@ -164,7 +164,7 @@ def homekit():
     print('%d passed, %d failed' % tuple(n)); sys.exit(1 if n[1] else 0)
 
 def test():
-    h = Host(); time.sleep(0.5); n = [0, 0]
+    h = Host(); h.req('URIS', '0'); time.sleep(0.5); n = [0, 0]  # on a busy PC it takes a while until it runs
     def ck(name, cond, info=''):
         if not cond and os.environ.get('FIRST'): print('FAIL ' + name, info, flush=True); h.p.kill(); os._exit(1)
         n[0 if cond else 1] += 1; print(('ok   ' if cond else 'FAIL ') + name, '' if cond else info)
@@ -289,12 +289,29 @@ def test():
         if env.get('MODE') == '2': x.ctl('CLOCK', MON + 7 * 3600); x.post('/api/schedule', week()); x.ctl('TEMP', 5); time.sleep(.5); ck('mode: still off after a restart, frost protection as set (%s)' % env, x.get('/api/status')['heating'] == want[2], x.get('/api/status'))
         x.p.kill()
     h.post('/api/log/clear'); h.post('/api/mode', dict(mode=0)); h.post('/api/frost', dict(on=True)); h.req('MSENS', '1'); h.req('MSENS', '0'); time.sleep(.3)
-    st = h.req('GET', '/api/status')[2]; ck('status is complete JSON', st.endswith(b'}') and len(st) < 380, st)
+    st = h.req('GET', '/api/status')[2]; ck('status is complete JSON', st.endswith(b'}') and len(st) < 412, st)
+    r_ = [S()['rtc']]; h.req('RTC', '1'); r_.append(S()['rtc']); h.req('RTC', '0'); r_.append(S()['rtc']); ck('status: time from the real-time clock', r_ == [False, True, False], r_)
     h.post('/api/override/clear'); h.ctl('TEMP', 10); h.post('/api/override', dict(setpoint=20, hours=1)); time.sleep(.3); h.ctl('FAIL', 1); time.sleep(1); h.ctl('FAIL', 0); h.req('MTZ', '10'); h.req('MWIN', '0,0,1,1,0,2,0,20'); h.post('/api/override/clear'); time.sleep(.3); h.post('/api/override', dict(setpoint=20, hours=1)); h.ctl('ADV', 4000); time.sleep(.3)
     time.sleep(.5); log = h.get('/api/log'); kinds = {e['type'] for e in log}
     ck('log has all expected kinds', kinds >= {1, 2, 3, 4, 5, 8, 9, 12, 13, 14, 15, 16}, kinds); print('     log kinds', sorted(kinds), 'entries', len(log))
     h.req('SPAM', '500'); log = h.get('/api/log'); ck('log wraps at 128, complete JSON', len(log) == 128 and log[0]['val'] == 65535, len(log))
     h.post('/api/log/clear'); ck('log clear', len(h.get('/api/log')) == 0)
+    # trends
+    tr = lambda q='', x=h: x.req('GET', '/api/trend' + q); c, t, b = tr(); d = json.loads(b); ck('trends: JSON', c == 200 and t == 'application/json' and d['storage'] and d['step'] == 300 and len(d['rows']) == 288, (c, t, b[:100]))
+    for q, st_, n_ in (('?hours=24', 300, 288), ('?hours=168', 1800, 336), ('?hours=720', 7200, 360), ('?x=1', 300, 288), ('?x=1&hours=720', 7200, 360)): c, t, b = tr(q); d = json.loads(b); ck('trends: range %s' % q, c == 200 and (d['step'], len(d['rows'])) == (st_, n_), (c, b[:100]))
+    for q in ('?hours=0', '?hours=25', '?hours=-24', '?hours=x', '?hours='): ck('trends: rejects %s' % q, tr(q)[0] == 400, tr(q)[2][:80])
+    c, t, b = h.req('GET', '/trends'); ck('trends: page', c == 200 and t == 'text/html' and b.startswith(b'<!DOCTYPE html>') and b.endswith(b'</html>'), (c, t, b[:60]))
+    h.ctl('CLOCK', MON + 12 * 3600 + 1); h.ctl('TEMP', 19.5); h.ctl('FTEMP', 21.5); h.post('/api/override', dict(setpoint=25, hours=24)); time.sleep(.5); h.post('/api/trend/clear'); time.sleep(.4); h.ctl('ADV', 310); trow = lambda: [r for r in json.loads(tr()[2])['rows'] if r]; ck('trends: what the thermostat measures, and that it heats', trow() == [[19.5, 21.5, 52, 100]], trow())
+    h.post('/api/override/clear'); time.sleep(.5); h.ctl('ADV', 300); h.ctl('ADV', 300); ck('trends: and that it stops', len(trow()) == 3 and trow()[2] == [19.5, 21.5, 52, 0], trow())
+    c, t, b = h.req('GET', '/api/trend/csv?hours=24'); hd = h.req('HDRS', '0')[2].decode(); L_ = b.decode().split('\r\n'); ck('csv: what was recorded', c == 200 and t == 'text/csv' and L_[0] == 'Time,Unix time,Ambient (C),Floor (C),Humidity (%),Heating active (%)' and L_[1] == '2025-12-01 12:00,%d,19.5,21.5,52,100' % (MON + 12 * 3600) and len(L_) == 5 and L_[3].endswith(',19.5,21.5,52,0') and L_[4] == '', (c, t, b)); ck('csv: a file to save, complete', hd == 'Cache-Control: no-store\nContent-Disposition: attachment; filename="thermostat-trends-2025-12-01-1d.csv"\nreturned 0', hd)
+    for q_, d_ in (('?hours=168', '7d'), ('?hours=720', '30d'), ('', '1d')): c, t, b2 = h.req('GET', '/api/trend/csv' + q_); hd = h.req('HDRS', '0')[2].decode(); ck('csv: range %r' % q_, c == 200 and b2 == b and '01-%s.csv"' % d_ in hd, (c, hd))
+    for q_ in ('?hours=0', '?hours=25', '?hours=x'): ck('csv: rejects %s' % q_, h.req('GET', '/api/trend/csv' + q_)[0] == 400)
+    h.req('OOM', '1'); c, t, b2 = h.req('GET', '/api/trend/csv'); hd = h.req('HDRS', '0')[2].decode(); h.req('OOM', '0'); ck('csv: no memory: an error, not a file', c == 500 and 'attachment' not in hd and 'unfinished' not in hd, (c, hd))
+    h.req('CHUNKFAIL', '1'); c, t, b2 = h.req('GET', '/api/trend/csv'); hd = h.req('HDRS', '0')[2].decode(); ck('csv: connection lost: closed, not ended as if complete', 'returned -1 unfinished' in hd, hd); h.req('CHUNKFAIL', '0')
+    c, t, b = h.req('POST', '/api/trend/clear'); ck('trends: cleared on the web', c == 200 and not any(json.loads(tr('?hours=720')[2])['rows']), (c, trow()))
+    h.req('OOM', '1'); c = tr()[0]; h.req('OOM', '0'); ck('trends: no memory: an error, no crash', c == 500 and tr()[0] == 200, c)
+    x = Host(NOTREND='1'); time.sleep(.4); b = json.loads(tr('', x)[2]); ck('trends: no partition: said so, the rest works', b['storage'] is False and x.get('/api/status')['mode'] == 0 and x.post('/api/trend/clear')[0] == 200, b); x.p.kill()
+    src = {f: open(R + f, encoding='utf-8').read() for f in ('WebBase.cpp', 'SystemServer.cpp')}; room = int(re.search(r'max_uri_handlers\s*=\s*(\d+)', src['WebBase.cpp'])[1]); need = int(h.req('URIS', '0')[2]) + sum(len(re.findall(r'HTTP_(?:GET|POST)\s*,', s)) for s in src.values()); ck('the web server has room for all pages', 24 < need <= room, (need, room)); ck('trends: linked from the first page', 'href="/trends"' in src['WebBase.cpp'])
     f = h.req('FLOOD', '0')[2]; ck('menu: queue full counts as not saved', f == b'2', f); time.sleep(1); ck('menu: settles', sv().split()[1:] == ['10', '10'], sv())
     print('%d passed, %d failed' % tuple(n)); h.p.kill(); sys.exit(1 if n[1] else 0)
 
@@ -303,6 +320,7 @@ def serve():
     page = lambda f, v: re.search(v + r' = R"html\((.*?)\)html"', open(R + f, encoding='utf-8').read(), re.S).group(1).encode()
     h = Host(); time.sleep(.5)
     h.ctl('CLOCK', int(time.time())); h.post('/api/schedule', week()); t0 = time.time()
+    if os.environ.get('SEED'): h.ctl('SEED', os.environ['SEED'])  # so many days of trends
     static = {'/': ('WebBase.cpp', 'BASE_HTML'), '/logs': ('WebBase.cpp', 'LOGS_HTML'), '/system': ('SystemServer.cpp', 'SYSTEM_HTML')}
     class X(BaseHTTPRequestHandler):
         def rep(self, c, t, b, **hd):
@@ -312,10 +330,10 @@ def serve():
         def do_GET(self):
             u = self.path.split('?')[0]
             if u in static: return self.rep(200, 'text/html', page(*static[u]))
-            if u == '/api/system': return self.rep(200, 'application/json', json.dumps(dict(version='1.0', date='Nov 29 2026', time='08:34:00', idf='v5.4.1', partition='factory', uptime_s=int(time.time() - t0) + 98765, reset_reason=1, heap_free=8000000, heap_min=7900000, last_crash='LoadProhibited <test> in task \'x\'')).encode())
+            if u == '/api/system': return self.rep(200, 'application/json', json.dumps(dict(version='1.0', date='Nov 29 2026', time='08:34:00', idf='v5.4.1', partition='factory', uptime_s=int(time.time() - t0) + 98765, reset_reason=1, heap_free=8000000, heap_min=7900000, rtc='running', last_crash='LoadProhibited <test> in task \'x\'')).encode())
             if u == '/api/logs':
                 b = open(os.path.join(H, 'host.log'), 'rb').read(); s = int((re.search(r'since=(\d+)', self.path) or [0, 0])[1]); return self.rep(200, 'text/plain', b[s:], X_Next=str(len(b)))
-            self.rep(*h.req('GET', u))
+            self.rep(*h.req('GET', self.path))
         def do_POST(self):
             b = self.rfile.read(int(self.headers.get('Content-Length') or 0))
             if self.path.startswith('/api/system') or self.path.startswith('/api/logs'): return self.rep(200, 'text/plain', b'OK')

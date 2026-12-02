@@ -151,8 +151,18 @@ static void set_connected(const char* ip)
 #define CREDENTIALS_NAMESPACE "rmaker_creds"
 #define RANDOM_NVS_KEY        "random"
 
+static void (*s_time_sync_cb)(void) = nullptr;
+
+void wifi_handler_on_time_sync(void (*cb)(void))
+{
+	s_time_sync_cb = cb;
+}
+
 static void ntp_sync_cb(struct timeval *tv)
 {
+	if (s_time_sync_cb)
+		s_time_sync_cb();
+
 	char buf[32];
 	time_t now = tv->tv_sec;
 	std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", std::localtime(&now));

@@ -84,7 +84,8 @@ struct wifi_prov_mgr_config_t{wifi_prov_scheme_t scheme;wifi_prov_event_handler_
 esp_err_t wifi_prov_mgr_init(wifi_prov_mgr_config_t); void wifi_prov_mgr_deinit(); esp_err_t wifi_prov_mgr_is_provisioned(bool*); esp_err_t wifi_prov_mgr_start_provisioning(wifi_prov_security_t,const void*,const char*,const char*); void wifi_prov_mgr_stop_provisioning();
 inline esp_err_t wifi_prov_scheme_ble_set_service_uuid(uint8_t*){return 0;}
 #define SNTP_OPMODE_POLL 0
-inline void esp_sntp_setoperatingmode(int){} inline void esp_sntp_setservername(int,const char*){} inline void esp_sntp_set_time_sync_notification_cb(void(*)(struct timeval*)){} inline void esp_sntp_init(){}
+struct timeval; inline void(*g_sntp_cb)(struct timeval*)=nullptr;
+inline void esp_sntp_setoperatingmode(int){} inline void esp_sntp_setservername(int,const char*){} inline void esp_sntp_set_time_sync_notification_cb(void(*f)(struct timeval*)){g_sntp_cb=f;} inline void esp_sntp_init(){}
 '''
 for n in ('freertos/FreeRTOS.h freertos/task.h freertos/event_groups.h freertos/queue.h esp_wifi.h esp_event.h esp_log.h esp_err.h esp_idf_version.h esp_netif.h '
           'wifi_provisioning/manager.h wifi_provisioning/scheme_ble.h nvs.h nvs_flash.h esp_sntp.h').split():

@@ -12,6 +12,8 @@
 
 static const char *TAG = "ControlServer";
 
+extern const char TRENDS_HTML[];  // TrendPage.cpp
+
 // ---------------------------------------------------------------------------
 // HTML page
 // ---------------------------------------------------------------------------
@@ -156,7 +158,8 @@ static const char *CONTROL_HTML = R"html(<!DOCTYPE html>
           (d.override ? ', temporary (' + fmtRemaining(d.remaining) + ' remaining)' : '');
         $('heat').textContent = d.heating ? 'ON' : 'OFF';
         $('heat').className   = d.heating ? 'on' : 'off';
-        $('time').textContent = d.time || 'not set yet (waiting for NTP' + (d.mode ? ')' : ', frost protection only)');
+        $('time').textContent = d.time ? d.time + (d.rtc ? ' (from the real-time clock, waiting for NTP)' : '')
+          : 'not set yet (waiting for NTP' + (d.mode ? ')' : ', frost protection only)');
         $('oclr').disabled    = !d.override;
       }).catch(() => {});
     }
@@ -461,6 +464,10 @@ void ControlServer::start(httpd_handle_t server)
         {"/api/frost", HTTP_POST, frost_post_handler, this},
         {"/api/log", HTTP_GET, log_handler, this},
         {"/api/log/clear", HTTP_POST, log_clear_handler, this},
+        {"/trends", HTTP_GET, trends_handler, this},
+        {"/api/trend", HTTP_GET, trend_get_handler, this},
+        {"/api/trend/csv", HTTP_GET, trend_csv_handler, this},
+        {"/api/trend/clear", HTTP_POST, trend_clear_handler, this},
     };
     for (auto &u : uris)
         httpd_register_uri_handler(server, &u);
@@ -506,13 +513,14 @@ esp_err_t ControlServer::status_handler(httpd_req_t *req)
         strftime(when, sizeof(when), "\"%a %Y-%m-%d %H:%M\"", &t);
     }
 
-    char buf[384];
+    char buf[416];
     snprintf(buf, sizeof(buf),
              "{\"primary\":%d,\"temp\":%s,\"alt\":%s,%s,\"setpoint\":%.1f,\"heating\":%s,\"away\":%s,"
-             "\"override\":%s,\"remaining\":%lu,\"mode\":%d,\"off\":%s,\"frost\":%s,\"time\":%s}",
+             "\"override\":%s,\"remaining\":%lu,\"mode\":%d,\"off\":%s,\"frost\":%s,\"time\":%s,\"rtc\":%s}",
              (int)st.primary, temp, alt, air, st.th.setpoint, st.th.heating ? "true" : "false", st.th.away ? "true" : "false",
              st.th.override_active ? "true" : "false", (unsigned long)st.th.override_remaining_s,
-             (int)st.th.mode, st.th.off ? "true" : "false", st.th.frost ? "true" : "false", when);
+             (int)st.th.mode, st.th.off ? "true" : "false", st.th.frost ? "true" : "false", when,
+             server_from_req(req)->time_from_rtc() ? "true" : "false");
     return send_json(req, buf);
 }
 
@@ -719,5 +727,78 @@ esp_err_t ControlServer::log_handler(httpd_req_t *req)
 esp_err_t ControlServer::log_clear_handler(httpd_req_t *req)
 {
     server_from_req(req)->log_clear();
+    return httpd_resp_sendstr(req, "OK");
+}
+
+esp_err_t ControlServer::trends_handler(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/html");
+    return httpd_resp_sendstr(req, TRENDS_HTML);
+}
+
+// ?hours=24, 168 or 720. Sends the error reply itself.
+static bool get_range(httpd_req_t *req, int *hours)
+{
+    char q[32], v[8];
+    *hours = 24;
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK && httpd_query_key_value(q, "hours", v, sizeof(v)) == ESP_OK)
+        *hours = atoi(v);
+    if (TrendLog::valid_range(*hours))
+        return true;
+    bad_request(req, "Hours must be 24, 168 or 720");
+    return false;
+}
+
+esp_err_t ControlServer::trend_get_handler(httpd_req_t *req)
+{
+    int hours;
+    if (!get_range(req, &hours))
+        return ESP_FAIL;
+
+    size_t len;
+    char  *buf = server_from_req(req)->trend_get(hours, &len);
+    if (!buf)
+        return httpd_resp_send_500(req);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t ret = httpd_resp_send(req, buf, (ssize_t)len);
+    free(buf);
+    return ret;
+}
+
+esp_err_t ControlServer::trend_csv_handler(httpd_req_t *req)
+{
+    int hours;
+    if (!get_range(req, &hours))
+        return ESP_FAIL;
+
+    // "thermostat-trends-2026-12-02-7d.csv". The header is sent with the first piece, so it has to stay here until then.
+    time_t    now = time(nullptr);
+    struct tm t;
+    localtime_r(&now, &t);
+    char date[16], name[80];
+    strftime(date, sizeof(date), "%Y-%m-%d", &t);
+    snprintf(name, sizeof(name), "attachment; filename=\"thermostat-trends-%s-%dd.csv\"", date, hours / 24);
+
+    bool started = false;
+    bool ok      = server_from_req(req)->trend_csv(hours, [&](const char *text, size_t len) {
+        if (!started)
+        {
+            httpd_resp_set_type(req, "text/csv");
+            httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+            httpd_resp_set_hdr(req, "Content-Disposition", name);
+            started = true;
+        }
+        return httpd_resp_send_chunk(req, text, (ssize_t)len) == ESP_OK;
+    });
+    if (!started)
+        return httpd_resp_send_500(req);
+    // Without the end, and with the connection closed, the browser knows that the file is not complete
+    return ok ? httpd_resp_send_chunk(req, nullptr, 0) : ESP_FAIL;
+}
+
+esp_err_t ControlServer::trend_clear_handler(httpd_req_t *req)
+{
+    server_from_req(req)->trend_clear();
     return httpd_resp_sendstr(req, "OK");
 }

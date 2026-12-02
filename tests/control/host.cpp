@@ -10,6 +10,8 @@
 #include "nvs.h"
 #include "HomeKit.h"
 #include "qrcodegen.h"
+#include "TrendLog.h"
+#include "flash.h"
 std::string hap_put(const char *), hap_get(), hap_info(); void hap_event(int, int); extern std::atomic<int> g_slow; static std::atomic<bool> g_wifi{false};
 
 static std::atomic<int64_t> g_adv{0}, g_clock{0};
@@ -95,6 +97,8 @@ int httpd_register_uri_handler(httpd_handle_t, const httpd_uri_t *u)
     return 0;
 }
 
+int g_chunk_fail = 0;
+static std::string g_hdrs;
 int main()
 {
     _setmode(_fileno(stdin), _O_BINARY);
@@ -113,14 +117,17 @@ int main()
     static std::atomic<bool> g_cb{false}; static std::atomic<int> g_cbs{0};
     th.set_heating_callback([](bool on) { g_cb = on; g_cbs++; });
     static std::atomic<int> g_stall{0};
+    static std::atomic<bool> g_seed{false}, g_oom{false}; g_flash.there = !getenv("NOTREND"); g_flash.make(32); static TrendLog tr; tr.load();
     static HomeKit hk(c); static std::atomic<int> g_hkstall{0};
     for (const char *k : {"code", "id"}) if (getenv(k[0] == 'c' ? "HKCODE" : "HKID")) nvs_set_str(0, k, getenv(k[0] == 'c' ? "HKCODE" : "HKID"));
     if (getenv("HKDB")) nvs_set_i32(0, "db", atoi(getenv("HKDB")));
     if (getenv("HKNVSFAIL")) g_nvs_fail = 1;
-    c.on_update = [](const ThermostatControl::Status &st) { if (g_hkstall == 1) { g_hkstall = 2; while (g_hkstall) std::this_thread::yield(); } hk.update(st); if (g_stall == 1) { g_stall = 2; while (g_stall) std::this_thread::yield(); } };
+    c.on_update = [](const ThermostatControl::Status &st) { if (g_hkstall == 1) { g_hkstall = 2; while (g_hkstall) std::this_thread::yield(); } hk.update(st); if (!g_seed) tr.update(st); if (g_stall == 1) { g_stall = 2; while (g_stall) std::this_thread::yield(); } };
     th.load();
     c.load();
+    static std::atomic<bool> g_rtc{false};
     s.status         = [] { return c.status(); };
+    s.time_from_rtc  = [] { return (bool)g_rtc; };
     s.override_set   = [](float a, float h) { c.request_override(LogSrc::WEB, a, h); };
     s.override_clear = [] { c.request_clear(LogSrc::WEB); };
     s.sched_get      = [](int d, int i) { return th.get_window((Thermostat::DayType)d, i); };
@@ -141,12 +148,16 @@ int main()
     };
     s.log_get   = [](char *b, int n) { return log.toJson(b, n); };
     s.log_clear = [] { log.clear(); };
+    s.trend_get = [](int hours, size_t *n) { return g_oom ? nullptr : tr.json(hours, n); };
+    s.trend_csv = [](int hours, const std::function<bool(const char *, size_t)> &send) { return !g_oom && tr.csv(hours, send); };
+    s.trend_clear = [] { tr.clear(); };
     s.start((void *)1);
     s.mode_set = [](Thermostat::Mode m) { bool ok = c.set_mode(LogSrc::WEB, m); c.request_refresh(); return ok; };
     s.frost_set = [](bool on) { bool ok = c.set_frost(LogSrc::WEB, on); c.request_refresh(); return ok; };
     s.sensor_set = [](int i) { bool ok = c.set_primary(LogSrc::WEB, (ThermostatControl::Sensor)i); c.request_refresh(); return ok; };
     c.start(getenv("NOBME") ? nullptr : (bme280_handle_t)1, getenv("NOFLOOR") ? nullptr : (floor_sensor_handle_t)1);
 
+    auto settle = [](int ms) { for (int i = 0; i < 1000 && c.busy(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1)); std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };  // until it has been handled
     std::string line;
     while (std::getline(std::cin, line))
     {
@@ -171,12 +182,12 @@ int main()
                 if (i % 3 == 1) { std::this_thread::yield(); }
                 if (i % 3 == 2) std::this_thread::sleep_for(std::chrono::microseconds(i % 300));
                 if (kind) c.request_mode(LogSrc::KNOB, Thermostat::Mode::OFF); else c.set_mode(LogSrc::WEB, Thermostat::Mode::OFF);
-                c.request_refresh(); std::this_thread::sleep_for(std::chrono::milliseconds(3));
+                c.request_refresh(); settle(3);
                 auto st = c.status(); if (!st.th.off || st.th.override_active) bad++;
             }
             out = std::to_string(bad); }
         else if (M == "RACE2") { int k = atoi(u), bad = 0;  // a manual request right after a mode must not get lost
-            for (int i = 0; i < k; i++) { c.request_mode(LogSrc::KNOB, i % 2 ? Thermostat::Mode::OFF : Thermostat::Mode::AWAY); c.request_override(LogSrc::WEB, 25, 2); std::this_thread::sleep_for(std::chrono::milliseconds(5)); if (!c.status().th.override_active) bad++; }
+            for (int i = 0; i < k; i++) { c.request_mode(LogSrc::KNOB, i % 2 ? Thermostat::Mode::OFF : Thermostat::Mode::AWAY); c.request_override(LogSrc::WEB, 25, 2); settle(5); if (!c.status().th.override_active) bad++; }
             out = std::to_string(bad); }
         else if (M == "STALL") {  // manual request that waits in the queue while the mode is changed
             g_stall = 1; c.request_refresh(); while (g_stall != 2) std::this_thread::yield();
@@ -220,6 +231,19 @@ int main()
         else if (M == "MTZ") c.request_timezone(LogSrc::KNOB, atoi(u));
         else if (M == "FLOOD") { out = "never"; for (int i = 0; i < 1000000; i++) { c.request_timezone(LogSrc::KNOB, 10); if (c.save_state() == ThermostatControl::SaveState::FAILED) { out = "2"; break; } } }
         else if (M == "SAVE") out = std::to_string((int)c.save_state()) + " " + std::to_string(timezone_current()) + " " + std::to_string(timezone_load());
+        else if (M == "RTC") g_rtc = atoi(u);
+        else if (M == "URIS") out = std::to_string(g_uris.size());
+        else if (M == "HDRS") out = g_hdrs;
+        else if (M == "CHUNKFAIL") g_chunk_fail = atoi(u);
+        else if (M == "OOM") g_oom = atoi(u);
+        else if (M == "SEED") {  // that many days of made-up trends, with two gaps, up to now
+            g_seed = true; int64_t end = host_time(nullptr), adv = g_adv; float a = 18, f = 19, hu = 55; bool heat = false;
+            for (int64_t t = end - atoi(u) * 86400LL; t < end; t += 60) {
+                g_adv += 60000000; g_clock = t - esp_timer_get_time() / 1000000; double day = (t % 86400) / 86400.0; bool home = day > .27 && day < .93;
+                float sp = home ? 20.5f : 16; if (a > sp) heat = false; else if (a < sp - .5f) heat = true;
+                f += heat ? .09f : (a - f) * .012f; a += (f - a) * .006f - (a - 8 - 4 * (float)sin(day * 6.28 - 2)) * .0011f; hu += (float)(50 + 9 * sin(t / 30000.0) + 4 * sin(t / 5000.0) - hu) * .01f;
+                ThermostatControl::Status st; st.th.time_valid = !(end - t > 33000 && end - t < 37000); st.th.heating = heat; st.reading[0] = {true, a}; st.reading[1] = {!(end - t > 60000 && end - t < 64000), f}; st.humidity = hu; tr.update(st); }
+            g_adv = adv; g_clock = end - esp_timer_get_time() / 1000000; g_seed = false; }
         else if (M == "SPAM") for (int i = 0; i < atoi(u); i++) log.add(LogSrc::SYSTEM, LogEvt::HEAT_ON, 65535);
         else
         {
@@ -228,7 +252,8 @@ int main()
             r.body.resize(n);
             if (n)
                 std::cin.read(&r.body[0], n);
-            auto i = g_uris.find(M + " " + u);
+            std::string path = u; size_t q = path.find('?'); if (q != std::string::npos) { r.query = path.substr(q + 1); path.resize(q); }
+            auto i = g_uris.find(M + " " + path);
             if (i == g_uris.end())
             {
                 code = 404;
@@ -237,7 +262,7 @@ int main()
             else
             {
                 r.user_ctx = i->second.user_ctx;
-                i->second.handler(&r);
+                int ret = i->second.handler(&r); g_hdrs = r.hdrs + "returned " + std::to_string(ret) + (r.chunked && !r.ended ? " unfinished" : "");
                 code = r.code;
                 out  = r.out;
                 type = r.type;

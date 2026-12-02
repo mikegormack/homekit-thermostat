@@ -1,7 +1,6 @@
 idf_component_register(SRC_DIRS
                     "."
                     "ui/components"
-                    "ui/images"
                     "ui/screens"
                     "ui"
                     INCLUDE_DIRS
@@ -17,12 +16,14 @@ idf_component_register(SRC_DIRS
                     espressif__esp_lcd_touch_cst816s
                     bme280
                     floor_sensor
+                    rv3028
                     thermostat
                     esp_http_server
                     json
                     app_update
                     esp_app_format
                     esp_timer
+                    esp_partition
                     esp_hap_core
                     esp_hap_apple_profiles
                     espressif__mdns)

@@ -1,3 +1,4 @@
+#include <sys/time.h>
 // Runs the real app_wifi_handler.cpp against a fake Wi-Fi driver, event loop and provisioning manager.
 // The fake manager copies the ESP-IDF 5.4.1 behaviour that matters (src/manager.c):
 //   - start fails while the station is connecting; wipes the RAM config; storage -> RAM
@@ -119,5 +120,11 @@ int main(int argc, char **)
 {
     if (argc > 1) { wifi_prov_start(); ck("Wi-Fi never initialised: setup fails, no crash", wait(PROV_START_FAILED)); wifi_prov_cancel(); ms(500); ck("cancel: no crash", S().state == PROV_IDLE && !wifi_handler_is_connected()); wifi_handler_update_rssi(); }
     else { fl_s = ram_s = "Home"; fl_p = ram_p = "secret12"; ap_up = false; ck("init provisioned", app_wifi_handler_init()); ck("info: names the saved network at once", !strcmp(I().ssid, "Home") && !I().connected); ap_up = true; ck("connects", until([] { return I().connected; })); }
+    if (argc <= 1) {  // NTP
+        static int synced = 0; struct timeval tv = {1796199912, 0};
+        for (int i = 0; i < 100 && !g_sntp_cb; i++) ms(100);
+        ck("NTP: started when online", g_sntp_cb != nullptr);
+        if (g_sntp_cb) { g_sntp_cb(&tv); ck("NTP: nobody to tell, no crash", synced == 0); wifi_handler_on_time_sync([]() { synced++; }); g_sntp_cb(&tv); g_sntp_cb(&tv); ck("NTP: told every time", synced == 2); }
+    }
     printf("%d passed, %d failed\n", np, nf); fflush(stdout); _Exit(nf ? 1 : 0);
 }

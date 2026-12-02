@@ -65,6 +65,7 @@ static const char *SYSTEM_HTML = R"html(<!DOCTYPE html>
           ['ESP-IDF', d.idf],
           ['Uptime', dur(d.uptime_s)],
           ['Last restart', RST[d.reset_reason] || ('reason ' + d.reset_reason)],
+          ['Real-time clock', d.rtc],
           ['Free memory (lowest)', kb(d.heap_free) + ' (' + kb(d.heap_min) + ')'],
         ];
         if (d.last_crash) rows.push(['Last crash', '<span style="color:#c00;word-break:break-all">' +
@@ -91,7 +92,7 @@ void SystemServer::start(httpd_handle_t server)
 {
     httpd_uri_t uris[] = {
         { "/system",             HTTP_GET,  index_handler,    nullptr },
-        { "/api/system",         HTTP_GET,  info_handler,     nullptr },
+        { "/api/system",         HTTP_GET,  info_handler,     this },
         { "/api/system/restart", HTTP_POST, restart_handler,  nullptr },
         { "/version",            HTTP_GET,  version_handler,  nullptr },
     };
@@ -136,9 +137,10 @@ esp_err_t SystemServer::info_handler(httpd_req_t *req)
     char buf[1024];
     snprintf(buf, sizeof(buf),
              "{\"version\":\"%s\",\"date\":\"%s\",\"time\":\"%s\",\"idf\":\"%s\",\"partition\":\"%s\","
-             "\"uptime_s\":%lld,\"reset_reason\":%d,\"heap_free\":%lu,\"heap_min\":%lu,\"last_crash\":\"%s\"}",
+             "\"uptime_s\":%lld,\"reset_reason\":%d,\"rtc\":\"%s\",\"heap_free\":%lu,\"heap_min\":%lu,\"last_crash\":\"%s\"}",
              desc->version, desc->date, desc->time, desc->idf_ver, part ? part->label : "?",
              (long long)(esp_timer_get_time() / 1000000), (int)esp_reset_reason(),
+             static_cast<SystemServer *>(req->user_ctx)->rtc(),
              (unsigned long)esp_get_free_heap_size(), (unsigned long)esp_get_minimum_free_heap_size(), crash);
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");

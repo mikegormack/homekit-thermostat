@@ -27,6 +27,7 @@ static const char *BASE_HTML = R"html(<!DOCTYPE html>
 <body>
   <h1>&#127777; Thermostat</h1>
   <a class="btn" href="/control">Heating Control &amp; Schedule</a>
+  <a class="btn" href="/trends">Trends</a>
   <a class="btn" href="/events">Event Log</a>
   <a class="btn" href="/logs">Device Log</a>
   <a class="btn" href="/system">System</a>
@@ -39,7 +40,7 @@ void WebBase::start()
     config.server_port       = 8080;
     config.max_open_sockets  = 5;
     config.stack_size        = 8192;
-    config.max_uri_handlers  = 24;   // base (4) + system (4) + control (14), with headroom
+    config.max_uri_handlers  = 28;   // base (4) + system (4) + control (18), with headroom
 
     if (httpd_start(&m_server, &config) != ESP_OK)
     {

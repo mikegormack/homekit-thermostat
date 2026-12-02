@@ -37,10 +37,6 @@ static uint8_t    qr[qrcodegen_BUFFER_LEN_FOR_VERSION(4)];
 extern uint8_t    HF_ui_screen_id;
 
 // unused demo screens
-void ui_working_screen_init(void) {}
-void ui_time_screen_init(void) {}
-const lv_img_dsc_t ui_img_back111_png;
-int selected_index, options2[16], options_max_num, HF_number; char *options[16];
 
 // queue
 struct q { int n, sz, head, cnt; char *d; };

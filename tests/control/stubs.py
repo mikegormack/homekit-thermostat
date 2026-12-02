@@ -75,24 +75,41 @@ void nvs_close(nvs_handle_t);
 '''
 F['nvs.h'] += 'int nvs_get_str(nvs_handle_t,const char*,char*,size_t*);\nint nvs_set_str(nvs_handle_t,const char*,const char*);\n'
 F['nvs_flash.h'] = '#include "nvs.h"\n'
+F['esp_partition.h'] = r'''#pragma once
+#include <cstdint>
+#include <cstddef>
+#include "esp_err.h"
+typedef enum { ESP_PARTITION_TYPE_APP = 0, ESP_PARTITION_TYPE_DATA = 1 } esp_partition_type_t;
+typedef enum { ESP_PARTITION_SUBTYPE_ANY = 0xff } esp_partition_subtype_t;
+typedef struct { uint32_t size; } esp_partition_t;
+const esp_partition_t *esp_partition_find_first(esp_partition_type_t, esp_partition_subtype_t, const char *);
+esp_err_t esp_partition_read(const esp_partition_t *, size_t, void *, size_t);
+esp_err_t esp_partition_write(const esp_partition_t *, size_t, const void *, size_t);
+esp_err_t esp_partition_erase_range(const esp_partition_t *, size_t, size_t);
+'''
 F['driver/i2c_master.h'] = '#pragma once\ntypedef void* i2c_master_bus_handle_t;\n'
 F['esp_http_server.h'] = r'''#pragma once
 #include <cstddef>
 #include <cstring>
 #include <string>
 #include "esp_err.h"
+#include <sys/types.h>
 typedef void* httpd_handle_t;
 enum httpd_method_t{HTTP_GET,HTTP_POST};
 enum httpd_err_code_t{HTTPD_400_BAD_REQUEST=400,HTTPD_500_INTERNAL_SERVER_ERROR=500};
-struct httpd_req_t{size_t content_len=0;void*user_ctx=nullptr;std::string body;size_t pos=0;int code=200;std::string type="text/html",out;};
+struct httpd_req_t{size_t content_len=0;void*user_ctx=nullptr;std::string body,query,hdrs;bool chunked=false,ended=false;int chunks=0;size_t pos=0;int code=200;std::string type="text/html",out;};
 struct httpd_uri_t{const char*uri;httpd_method_t method;esp_err_t(*handler)(httpd_req_t*);void*user_ctx;};
 int httpd_register_uri_handler(httpd_handle_t,const httpd_uri_t*);
 inline int httpd_resp_set_type(httpd_req_t*r,const char*t){r->type=t;return 0;}
-inline int httpd_resp_set_hdr(httpd_req_t*,const char*,const char*){return 0;}
+inline int httpd_resp_set_hdr(httpd_req_t*r,const char*k,const char*v){r->hdrs+=std::string(k)+": "+v+"\n";return 0;}
+extern int g_chunk_fail;
+inline int httpd_resp_send_chunk(httpd_req_t*r,const char*b,ssize_t n){r->chunked=true;if(++r->chunks==g_chunk_fail)return -1;if(!b||!n){r->ended=true;return 0;}r->out.append(b,n);return 0;}
 inline int httpd_resp_sendstr(httpd_req_t*r,const char*s){r->out=s;return 0;}
 inline int httpd_resp_send(httpd_req_t*r,const char*s,long n){r->out.assign(s,n);return 0;}
 inline int httpd_resp_send_err(httpd_req_t*r,httpd_err_code_t c,const char*m){r->code=c;r->out=m;r->type="text/plain";return 0;}
 inline int httpd_resp_send_500(httpd_req_t*r){return httpd_resp_send_err(r,HTTPD_500_INTERNAL_SERVER_ERROR,"500");}
+inline int httpd_req_get_url_query_str(httpd_req_t*r,char*b,size_t n){if(r->query.empty())return 0x105;if(r->query.size()+1>n)return -1;strcpy(b,r->query.c_str());return 0;}
+inline int httpd_query_key_value(const char*q,const char*k,char*v,size_t n){std::string s=std::string("&")+q,f=std::string("&")+k+"=";auto p=s.find(f);if(p==std::string::npos)return 0x105;p+=f.size();auto e=s.find('&',p);s=s.substr(p,e==std::string::npos?e:e-p);if(s.size()+1>n)return -1;strcpy(v,s.c_str());return 0;}
 // hands the body out in small pieces, like a slow client
 inline int httpd_req_recv(httpd_req_t*r,char*b,size_t n){size_t k=r->body.size()-r->pos;if(k>n)k=n;if(k>37)k=37;memcpy(b,r->body.data()+r->pos,k);r->pos+=k;return (int)k;}
 '''
