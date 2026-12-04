@@ -9,13 +9,15 @@
 #include "ThermostatControl.h"
 #include "homekit_status.h"
 
-// The thermostat in Apple's Home app: a thermostat with humidity, and a switch for "away".
+// The thermostat in Apple's Home app: a thermostat with humidity, a switch for "away", and the fan.
 //
 //   Target mode   Off = off, Auto = the schedule, Heat = a manual set point is active
 //   Temperature   in Auto: the set point of the schedule, for all windows that are enabled, and permanently. What
 //                 is shown is the one of the active window or of the next one, also while away.
 //                 In Heat: the manual set point. While off: kept for when Heat is selected
 //   Away          the away mode. Does nothing while off
+//   Fan           Active off = off. Active on with Manual = on, with Auto = by the humidity. Auto while it is
+//                 off is kept for when it is switched on. Shown as blowing while it runs.
 //
 // What these mean for the heating is decided in ThermostatControl, see there.
 class HomeKit
@@ -59,6 +61,9 @@ private:
     hap_char_t *m_setpoint     = nullptr;
     hap_char_t *m_humidity     = nullptr;
     hap_char_t *m_away         = nullptr;
+    hap_char_t *m_fan_active   = nullptr;
+    hap_char_t *m_fan_target   = nullptr;
+    hap_char_t *m_fan_current  = nullptr;
 
     static void task_entry(void *arg);
     void        run();
@@ -71,5 +76,6 @@ private:
     static void event(hap_event_t event, void *data);
     static int  write_thermostat(hap_write_data_t data[], int count, void *priv, void *write_priv);
     static int  write_away(hap_write_data_t data[], int count, void *priv, void *write_priv);
+    static int  write_fan(hap_write_data_t data[], int count, void *priv, void *write_priv);
     static int  read_thermostat(hap_char_t *hc, hap_status_t *status, void *priv, void *read_priv);
 };

@@ -33,14 +33,14 @@ def in_circle(im):  # every lit pixel inside a round 466 px panel
     if ImageChops.darker(lit, OUTSIDE).getbbox() is None: return True, []
     px = im.load(); bad = [(x, y) for y in range(H) for x in range(W) if max(px[x, y]) > 60 and math.hypot(x - W / 2 + .5, y - H / 2 + .5) > 232]
     return not bad, bad[:3] + bad[-3:]
-NAMES = ['Manual', 'Mode', 'Schedule', 'Timezone', 'Primary sensor', 'Frost protection', 'HomeKit', 'WiFi status', 'WiFi setup', 'Info']
+NAMES = ['Manual', 'Mode', 'Schedule', 'Timezone', 'Primary sensor', 'Frost protection', 'Fan', 'HomeKit', 'WiFi status', 'WiFi setup', 'Info']; N = len(NAMES)
 near = lambda p_, c, d=30: all(abs(a - b) <= d for a, b in zip(p_, c))
 rgb = lambda h: tuple(int(h[k:k + 2], 16) for k in (0, 2, 4))
-DISCS = [rgb(h) for h in 'e06c00 6e8c00 8b5cf6 2478e8 e53935 2e9bd6 c28a00 1e9648 008fa0 d81b78'.split()]
-TINTS = [rgb(h) for h in 'ffa040 b4d335 b79cff 6fb1ff ff7b72 8ad4ff ffd24d 5ad685 4dd0e1 ff7ab8'.split()]
-def spot(i): a = 2 * math.pi * i / 10; return 234.5 + round(182 * math.sin(a)), 232.5 - round(182 * math.cos(a))
+DISCS = [rgb(h) for h in 'e06c00 6e8c00 8b5cf6 2478e8 e53935 2e9bd6 5a7684 c28a00 1e9648 008fa0 d81b78'.split()]
+TINTS = [rgb(h) for h in 'ffa040 b4d335 b79cff 6fb1ff ff7b72 8ad4ff a9c4d1 ffd24d 5ad685 4dd0e1 ff7ab8'.split()]
+def spot(i): a = 2 * math.pi * i / N; return 234.5 + round(182 * math.sin(a)), 232.5 - round(182 * math.cos(a))
 def disc(im, i, rad): x, y = spot(i); return [im.getpixel((min(W - 1, round(x + rad * math.cos(k * math.pi / 8))), max(0, min(H - 1, round(y + rad * math.sin(k * math.pi / 8)))))) for k in range(16)]
-def ring(name, r, im):  # on the main page only: ten discs in their own colours, the selected one larger and ringed
+def ring(name, r, im):  # on the main page only: N discs in their own colours, the selected one larger and ringed
     title = M(r)['title']; setting = title == 'Manual' or title[:-2] in ('Mon-Fri', 'Sat-Sun'); rad_ = 213.5 if setting else 223.5
     bar = [im.getpixel((int(235.5 + rad_ * math.cos(math.radians(a))), int(233 + rad_ * math.sin(math.radians(a))))) for a in range(-24, 25, 2)]
     if setting:
@@ -53,19 +53,19 @@ def ring(name, r, im):  # on the main page only: ten discs in their own colours,
     else: ck(name + ': position bar', has_bar and has_mark, bar)
     val = r['labels'][4][4]
     if M(r)['title'] != 'Settings':
-        ck(name + ': no ring here', len(r['labels']) == 10 and not any(sum(near(q, DISCS[k], 12) for q in disc(im, k, 26)) > 8 for k in range(10)), len(r['labels']))
+        ck(name + ': no ring here', len(r['labels']) == 10 and not any(sum(near(q, DISCS[k], 12) for q in disc(im, k, 26)) > 8 for k in range(N)), len(r['labels']))
         ck(name + ': no menu colours here', near(rgb(val), (0, 191, 255), 8) and not any(near(rgb(r['labels'][3][4]), t, 8) for t in TINTS), (val, r['labels'][3][4])); return
-    ck(name + ': ten symbols', len(r['labels']) == 20, len(r['labels']))
-    if len(r['labels']) != 20: return
+    ck(name + ': a symbol for each', len(r['labels']) == 10 + N, len(r['labels']))
+    if len(r['labels']) != 10 + N: return
     I = r['labels'][10:]; sel = NAMES.index(M(r)['sel'])
     face = DISCS
     ck(name + ': all symbols are white', all(l[4] == 'ffffff' for l in I), [l[4] for l in I])
-    ck(name + ': every disc has its own colour', all(all(near(q, face[i], 12) for q in disc(im, i, 27 if i != sel else 27 + 12)) for i in range(10)), [disc(im, i, 27)[:2] for i in range(10)])
-    ck(name + ': the selected disc is larger', all(near(q, face[sel], 12) for q in disc(im, sel, 39)) and all(all(max(q) < 12 for q in disc(im, i, rad)) for i in range(10) if i != sel for rad in ((33,) if False else (33, 39, 43.5, 47.5))), sel)
+    ck(name + ': every disc has its own colour', all(all(near(q, face[i], 12) for q in disc(im, i, 27 if i != sel else 27 + 12)) for i in range(N)), [disc(im, i, 27)[:2] for i in range(N)])
+    ck(name + ': the selected disc is larger', all(near(q, face[sel], 12) for q in disc(im, sel, 39)) and all(all(max(q) < 12 for q in disc(im, i, rad)) for i in range(N) if i != sel for rad in ((33,) if False else (33, 39, 43.5, 47.5))), sel)
     ck(name + ': a gap and a ring around the selected one', all(max(q) < 90 for q in disc(im, sel, 44)) and all(near(q, (255, 255, 255), 100) for q in disc(im, sel, 47.5)) and sum(near(q, (255, 255, 255), 20) for q in disc(im, sel, 47.5)) >= 12, (disc(im, sel, 44), disc(im, sel, 47.5)))
     R_ = [(l[5] + (l[6] - l[7]) / 2, l[1] + l[2] * .2, l[5] + (l[6] + l[7]) / 2, l[1] + l[2] * .85) for l in r['labels'][:10] if l[0]]
     gap = lambda b, i: math.hypot(*(max(lo - c, 0, c - hi) for lo, c, hi in ((b[0], spot(i)[0], b[2]), (b[1], spot(i)[1], b[3])))) - (49 if i == sel else 30)
-    ck(name + ': text stays clear of the discs', all(gap(b, i) >= 6 for b in R_ for i in range(10)), [(round(gap(b, i), 1), b, i) for b in R_ for i in range(10) if gap(b, i) < 6])
+    ck(name + ': text stays clear of the discs', all(gap(b, i) >= 6 for b in R_ for i in range(N)), [(round(gap(b, i), 1), b, i) for b in R_ for i in range(N) if gap(b, i) < 6])
     ck(name + ': symbol sizes', all(l[3] == (44 if i == sel else 30) for i, l in enumerate(I)), [l[3] for l in I])
     ck(name + ': symbols are in the middle of their discs', all(abs(l[5] + l[6] / 2 - spot(i)[0]) <= 1.1 and abs(l[1] + l[2] / 2 - spot(i)[1]) <= 1.1 for i, l in enumerate(I)), I)
     for i, l in enumerate(I):
@@ -84,7 +84,7 @@ def look(name, keep=False):  # fits a round panel, and no two labels overlap
     ck(name + ': fits the round panel', ok, bad); ck(name + ': nothing overlaps or wraps', not over and not wrapped, (over, wrapped))
     return r
 # labels of the menu screen, in creation order
-M = lambda r: dict(zip('title r0 r1 sel r3 r4 value head body hint'.split(), [None] * 10)) if len(r['labels']) not in (10, 20) else \
+M = lambda r: dict(zip('title r0 r1 sel r3 r4 value head body hint'.split(), [None] * 10)) if len(r['labels']) not in (10, 10 + N) else \
     dict(zip('title r0 r1 sel value r3 r4 head body hint'.split(), [l[0] for l in r['labels']]))
 col = lambda r, k: r['labels']['title r0 r1 sel value r3 r4 head body hint'.split().index(k)][4]
 def at(sel_text, r=None):  # turn until that row is selected
@@ -164,13 +164,13 @@ def read_qr(im):
 
 ck('starts on home', do('run 10')['screen'] == 1)
 # ---- home screen
-HN = 'date clock int unit frac drop shine rh altic alt wifi frost set flame flame2 mode source note'.split()
+HN = 'date clock int unit frac drop shine rh altic alt wifi frost set flame flame2 mode source note fan'.split()
 FL1, FL2, DR1, DR2, HOME, AWAY, SCHED, OVER, AMB, FLR = [chr(0xE000 + i) for i in range(10)]
 AMB_, FLR_ = AMB + ' ', FLR + ' '
 def H_(r): return {k: l[0] for k, l in zip(HN, r['labels'])}
 def HC(r): return {k: l[4] for k, l in zip(HN, r['labels'])}
-def hs(sensor=1, t=21.4, rh=44, sp=21, heat=0, away=0, over=0, rem=0, valid=1, rssi=-50, floor=0, aok=1, alt=24.6, rhok=1, sched=1, off=0, frost=1): return do('hs %d %g %g %g %d %d %d %d %d %d %d %d %g %d %d %d %d' % (sensor, t, rh, sp, heat, away, over, rem, valid, rssi, floor, aok, alt, rhok, sched, off, frost))
-NOTHING = lambda r: (r['man'], r['stop'], r['nmode'], r['nfrost'], r['save'], r['tzset'], r['nsens'], r['start'])
+def hs(sensor=1, t=21.4, rh=44, sp=21, heat=0, away=0, over=0, rem=0, valid=1, rssi=-50, floor=0, aok=1, alt=24.6, rhok=1, sched=1, off=0, frost=1, fan=0): return do('hs %d %g %g %g %d %d %d %d %d %d %d %d %g %d %d %d %d %d' % (sensor, t, rh, sp, heat, away, over, rem, valid, rssi, floor, aok, alt, rhok, sched, off, frost, fan))
+NOTHING = lambda r: (r['man'], r['stop'], r['nmode'], r['nfrost'], r['save'], r['tzset'], r['nsens'], r['start'], r['nfan'])
 # the bar around the upper half: is it as long as it should be, in the right colour, and nothing else there
 import colorsys
 def bar_at(im, a, r_=224.5): return im.getpixel((int(round(235 + r_ * math.cos(math.radians(a)))), int(round(233 + r_ * math.sin(math.radians(a))))))
@@ -199,11 +199,12 @@ def box(im, r, k):
     l = r['labels'][HN.index(k)]; return im.crop((l[5], l[1], l[5] + l[6], l[1] + l[2]))
 def has(im, f): return sum(1 for p_ in im.getdata() if f(*p_))
 def ink(im): return im.convert('L').point(lambda v: 255 if v > 100 else 0)
+def diff_(a, b): return sum(1 for x, y in zip(a.resize((34, 34)).getdata(), b.resize((34, 34)).getdata()) if x != y)
 orange, yellow, blue = lambda r, g, b: r > 220 and 70 < g < 120 and b < 60, lambda r, g, b: r > 220 and g > 180 and b < 110, lambda r, g, b: r < 70 and g > 120 and b > 220
 green, amber, white = lambda r, g, b: 90 < r < 150 and g > 170 and b < 100, lambda r, g, b: r > 230 and 160 < g < 200 and b < 40, lambda r, g, b: min(r, g, b) > 230
 
 do('click', 'run 60'); r = do('run 4000'); ck('home: a hint before the first reading leaves nothing behind', H_(r)['note'] == '', H_(r))
-r = do('run 10'); h = H_(r); ck('home: before the first reading nothing is made up', len(r['labels']) == 18 and h['frost'] == '' and bar_is(shot('tmp'), None) and h['int'] == '--' and h['frac'] == '' and h['rh'] == '--%' and h['alt'] == '' and h['altic'] == '' and h['set'] == '' and h['mode'] == '' and h['source'] == '' and h['note'] == '', h)
+r = do('run 10'); h = H_(r); ck('home: before the first reading nothing is made up', len(r['labels']) == 19 and h['frost'] == '' and h['fan'] == '' and bar_is(shot('tmp'), None) and h['int'] == '--' and h['frac'] == '' and h['rh'] == '--%' and h['alt'] == '' and h['altic'] == '' and h['set'] == '' and h['mode'] == '' and h['source'] == '' and h['note'] == '', h)
 ck('home: clock and date', h['date'] == '30 Nov 2026' and h['clock'] == 'Mon 12:44', h); fits('home: before the first reading', r)
 r = hs(heat=1); h = H_(r); c = HC(r); im = fits('home: heating', r, 'home'); L_ = r['labels']
 ck('home: temperature in two sizes', h['int'] == '21' and h['frac'] == '.4' and h['unit'] == '°C' and c['int'] == c['frac'] == c['unit'] == 'ffffff', (h, c))
@@ -317,6 +318,16 @@ r = hs(off=1, heat=1, frost=1, sched=0, away=1, sp=7); im = shot('tmp'); L_ = r[
 ck('snowflake: below the Wi-Fi symbol, in the middle of it', L_[1] >= W_[1] + W_[2] - 4 and abs(L_[5] + L_[6] / 2 - W_[5] - W_[6] / 2) <= 4, (L_, W_)); b_ = box(im, r, 'frost'); ink_ = b_.convert('L').point(lambda v: 255 if v > 90 else 0); ib = ink_.getbbox()
 ck('snowflake: small, drawn, the same all round', ib and 24 <= ib[3] - ib[1] <= 34 and 22 <= ib[2] - ib[0] <= 34 and all(sum(1 for a, b in zip(g_.getdata(), ink_.crop(ib).getdata()) if a != b) < .12 * g_.width * g_.height for g_ in (ink_.crop(ib).transpose(Image.FLIP_LEFT_RIGHT), ink_.crop(ib).transpose(Image.FLIP_TOP_BOTTOM))) and .2 < ink_.crop(ib).histogram()[255] / ((ib[2] - ib[0]) * (ib[3] - ib[1])) < .7, ib)
 ck('snowflake: light blue', has(b_, lambda a, b, c_: c_ > 220 and 100 < a < 160 and b > 190) > 120); r = hs(); ck('snowflake: grey', has(box(shot('tmp'), r, 'frost'), lambda a, b, c_: 95 < a < 130 and abs(a - b) < 12 and abs(b - c_) < 12) > 120); r = hs(frost=0); im = shot('tmp'); ck('snowflake: nothing is left there when it is off', max(max(q) for q in im.crop((L_[5], L_[1] + 2, L_[5] + L_[6], L_[1] + L_[2])).getdata()) < 30); ck('snowflake: nothing overlaps them', True); fits('snowflake: widest set point', hs(sp=28.5, floor=1, t=28.8, alt=28.8, rh=100))
+# ---- home: the fan
+FAN = chr(0xE00C); teal = lambda r, g, b: r < 110 and g > 190 and 160 < b < 220
+r = hs(fan=1); h = H_(r); im = fits('home: fan running', r, 'home fan'); L_ = r['labels'][HN.index('fan')]; F_ = r['labels'][HN.index('frost')]
+ck('home: fan while it runs', h['fan'] == FAN and has(box(im, r, 'fan'), teal) > 150 and h['frost'] == ICE, (h, HC(r)))
+ck('home: fan beside the snowflake, level with it', L_[1] == F_[1] and L_[5] >= F_[5] + F_[6] + 2 and L_[5] == r['labels'][HN.index('alt')][5], (L_, F_))
+g_fan = ink(box(im, r, 'fan')); g_ice = ink(box(im, r, 'frost')); ck('home: the fan is not the snowflake', diff_(g_fan, g_ice) > 150 and has(g_fan.convert('RGB'), lambda a, b, c_: a > 0) > 250, diff_(g_fan, g_ice))
+r = hs(fan=1, frost=0); h = H_(r); fits('home: fan, no snowflake', r); ck('home: fan without the snowflake: in the same place', h['fan'] == FAN and h['frost'] == '' and r['labels'][HN.index('fan')][5] == L_[5], h)
+fits('home: fan, frost heating, 100%', hs(fan=1, rh=100, off=1, heat=1, frost=1, sched=0, away=1, sp=7))
+r = hs(fan=0); ck('home: fan stopped: gone', H_(r)['fan'] == '' and not has(shot('tmp').crop((L_[5], L_[1], L_[5] + 40, L_[1] + 40)), teal), H_(r))
+
 # ---- home: the bar
 cols = []
 for sp_ in (5, 5.5, 7, 10, 12.5, 15, 18, 20, 20.5, 21, 22.5, 25, 28, 30, 33, 34.5, 35): r = hs(sp=sp_, rh=100, t=28.8, alt=-19.9, floor=sp_ > 20); im = shot('tmp'); ck('bar: set to %g' % sp_, bar_is(im, sp_)); cols.append(bar_at(im, 181)); fits('bar: set to %g' % sp_, r)
@@ -335,20 +346,20 @@ ck('ring: only the name of the selected one', [m[k] for k in ('r0', 'r1', 'r3', 
 ck('manual: says that it is not active', m['value'] == 'Not active', m)
 I_ = r['labels'][10:]; pos = [(l[5] + l[6] / 2 - 235, l[1] + l[2] / 2 - 233) for l in I_]
 ck('ring: first symbol at the top', abs(pos[0][0]) <= 1 and pos[0][1] < -170, pos)
-ck('ring: evenly spaced, clockwise', all(abs(math.hypot(*p_) - 182) < 2 and abs((math.degrees(math.atan2(p_[0], -p_[1])) % 360 + 1) % 360 - 1 - i * 360 / 10) < 1 for i, p_ in enumerate(pos)), pos)
-ck('ring: all the way round', [ord(l[0]) for l in I_] == list(range(0xE010, 0xE01A)), I_)
+ck('ring: evenly spaced, clockwise', all(abs(math.hypot(*p_) - 182) < 2 and abs((math.degrees(math.atan2(p_[0], -p_[1])) % 360 + 1) % 360 - 1 - i * 360 / N) < 1 for i, p_ in enumerate(pos)), pos)
+ck('ring: all the way round', [ord(l[0]) for l in I_] == [*range(0xE010, 0xE016), 0xE01A, *range(0xE016, 0xE01A)], I_)
 im = shot('tmp'); G = [im.crop((l[5], l[1], l[5] + l[6], l[1] + l[2])).convert('L').resize((44, 44)).point(lambda v: 255 if v > 190 else 0) for l in I_[1:]]
 ck('ring: symbols are drawn and all different', all(sum(1 for v in g.getdata() if v) > 250 for g in G) and all(sum(1 for a, b in zip(x.getdata(), y.getdata()) if a != b) > 200 for i, x in enumerate(G) for y in G[i + 1:]))
 r = do('turn -1'); ck('ring: back from the first is the last', M(r)['sel'] == 'Info', M(r)); r = do('turn 1'); ck('ring: on from the last is the first', M(r)['sel'] == 'Manual', M(r))
-r = do('turn 10'); ck('ring: once round', M(r)['sel'] == 'Manual', M(r)); r = do('turn -21'); ck('ring: twice round and one more, backwards', M(r)['sel'] == 'Info', M(r)); r = do('turn 1')
+r = do('turn %d' % N); ck('ring: once round', M(r)['sel'] == 'Manual', M(r)); r = do('turn %d' % -(2 * N + 1)); ck('ring: twice round and one more, backwards', M(r)['sel'] == 'Info', M(r)); r = do('turn 1')
 f0 = do('run 300')['flush']; do('turn 1'); f1 = do('run 50')['flush']; do('turn -1'); ck('ring: a step only redraws what changes (%d pieces)' % (f1 - f0), 0 < f1 - f0 <= 40, f1 - f0)
 f0 = do('run 300')['flush']; f1 = do('run 3000')['flush']; ck('ring: nothing is redrawn when nothing changed', f0 == f1, (f0, f1))
-names = [M(do('run 1'))['sel']] + [M(do('turn 1'))['sel'] for _ in range(9)]
-ck('ten items in order', names == NAMES, names)
+names = [M(do('run 1'))['sel']] + [M(do('turn 1'))['sel'] for _ in range(N - 1)]
+ck('all items in order', names == NAMES, names)
 r = do('turn 1'); ck('ring: round again', M(r)['sel'] == 'Manual' and r['adjust'] == a1, M(r))
 vals = {}
 for x in names: vals[x] = M(at(x))['value']
-ck('values below the items', vals['Manual'] == 'Not active' and vals['Mode'] == 'Schedule' and vals['Frost protection'] == 'On' and vals['HomeKit'] == 'Not paired' and vals['Schedule'] == '3 of 4 heating times on' and vals['Timezone'] == 'UTC' and vals['Primary sensor'] == 'Ambient' and vals['WiFi status'] == 'Not connected' and vals['WiFi setup'] == 'Connect to a network', vals)
+ck('values below the items', vals['Manual'] == 'Not active' and vals['Mode'] == 'Schedule' and vals['Frost protection'] == 'On' and vals['HomeKit'] == 'Not paired' and vals['Schedule'] == '3 of 4 heating times on' and vals['Timezone'] == 'UTC' and vals['Primary sensor'] == 'Ambient' and vals['WiFi status'] == 'Not connected' and vals['WiFi setup'] == 'Connect to a network' and vals['Fan'] == 'Off', vals)
 for x in names: at(x); look('menu: ' + x)
 small, large = {}, {}
 for x in names[1:]:
@@ -356,8 +367,8 @@ for x in names[1:]:
     for i, l in enumerate(r['labels'][10:]):
         g = im.crop((l[5], l[1], l[5] + l[6], l[1] + l[2])).convert('L').resize((30, 30), Image.BOX).point(lambda v: 255 if v > 190 else 0); (large if NAMES[i] == x else small)[i] = g
 diff = lambda g, h: sum(1 for a, b in zip(g.getdata(), h.getdata()) if a != b)
-best = [min(range(1, 10), key=lambda k: diff(small[i], large[k])) for i in range(1, 10)]
-ck('ring: the small symbol is the same as the large one', best == list(range(1, 10)), best)
+best = [min(range(1, N), key=lambda k: diff(small[i], large[k])) for i in range(1, N)]
+ck('ring: the small symbol is the same as the large one', best == list(range(1, N)), best)
 r = do('hold'); ck('hold leaves the menu', r['screen'] == 1 and (r['adjust'], r['away']) == (a1, w1), r)
 r = do('click'); ck('next press is for home', (r['adjust'], r['away']) == (a1, w1 + 1), r); r = do('knob 1', 'run 60'); ck('and the knob', r['adjust'] == a1 + 1 and NOTHING(r) == before, r)
 
@@ -411,6 +422,18 @@ r = do('turn -1'); ck('frost: off', M(r)['sel'] == 'Off' and M(r)['value'] == 'w
 r = do('savemode 0', 'click'); ck('frost: saving', r['nfrost'] == 1 and r['frost'] == 1 and M(r)['hint'] == 'Saving', M(r)); r = do('savemode 1', 'run 250'); ck('frost: off now, the menu shows it', r['frost'] == 0 and M(r)['title'] == 'Settings' and M(r)['sel'] == 'Frost protection' and M(r)['value'] == 'Off' and r['nmode'] == before[2], M(r)); look('frost: saved')
 r = do('click'); ck('frost: opens at off', M(r)['sel'] == 'Off' and M(r)['value'] == 'In use, when off: never heats' and M(r)['r3'] == 'On', M(r)); look('frost: off in use'); r = do('click'); ck('frost: choosing it again writes nothing', r['nfrost'] == 1 and M(r)['title'] == 'Settings', M(r))
 do('click', 'turn 1'); look('frost: on'); do('savemode 2'); r = do('click', 'run 250'); ck('frost: not stored: says so', r['nfrost'] == 2 and M(r)['hint'].startswith('Could not be saved') and M(r)['title'] == 'Frost protection', M(r)); r = do('savemode 1', 'click', 'run 250'); ck('frost: press tries again', r['nfrost'] == 3 and r['frost'] == 1 and M(r)['title'] == 'Settings', M(r)); home()
+
+# ---- fan
+before = NOTHING(do('run 1')); r = menu('Fan'); m = M(r); ck('fan: opens at what is in use', m['title'] == 'Fan' and m['sel'] == 'Off' and (m['r3'], m['r4']) == ('On', 'Auto') and m['value'] == 'In use, never runs' and NOTHING(r) == before, m); look('fan 1', True)
+r = do('turn 1'); ck('fan: on', M(r)['sel'] == 'On' and M(r)['value'] == 'runs all the time', M(r)); r = do('turn 1'); ck('fan: auto says when', M(r)['sel'] == 'Auto' and M(r)['value'] == 'above 70% for 30 min', M(r)); look('fan: auto')
+r = do('turn 1'); ck('fan: ends there', M(r)['sel'] == 'Auto', M(r))
+r = do('savemode 0', 'click'); ck('fan: saving', r['nfan'] == 1 and r['fanm'] == 0 and M(r)['hint'] == 'Saving', M(r)); r = do('savemode 1', 'run 250'); ck('fan: auto now, the menu shows it', r['fanm'] == 2 and M(r)['title'] == 'Settings' and M(r)['sel'] == 'Fan' and M(r)['value'] == 'Auto, above 70%' and NOTHING(r)[:-1] == before[:-1], M(r)); look('fan: saved')
+r = do('fan 2 1 725 65 45', 'run 250'); ck('fan: running in auto: for how much longer', M(r)['value'] == 'Auto, running 13 min', M(r)); r = do('fan 2 1 3600 65 240', 'run 250'); ck('fan: an hour', M(r)['value'] == 'Auto, running 1 h', M(r)); look('fan: running')
+r = do('fan 2 0 0 95 240', 'run 250'); ck('fan: another limit', M(r)['value'] == 'Auto, above 95%', M(r))
+r = do('click'); ck('fan: opens at auto', M(r)['sel'] == 'Auto' and M(r)['value'] == 'In use, above 95% for 240 min' and (M(r)['r0'], M(r)['r1']) == ('Off', 'On'), M(r)); look('fan: auto in use'); r = do('click'); ck('fan: choosing it again writes nothing', r['nfan'] == 1 and M(r)['title'] == 'Settings', M(r))
+r = do('fan 1 1 0 70 30', 'run 250'); ck('fan: on, running', M(r)['value'] == 'On', M(r)); do('click'); look('fan: on in use')
+do('savemode 2'); r = do('turn -1', 'click', 'run 250'); ck('fan: not stored: says so', r['nfan'] == 2 and M(r)['hint'].startswith('Could not be saved') and M(r)['title'] == 'Fan', M(r)); r = do('savemode 1', 'click', 'run 250'); ck('fan: press tries again', r['nfan'] == 3 and r['fanm'] == 0 and M(r)['title'] == 'Settings', M(r)); home()
+do('fan 0 0 0 70 30')
 
 # ---- schedule
 r = menu('Schedule'); m = M(r); ck('schedule list', m['title'] == 'Schedule' and m['sel'] == 'Mon-Fri 1' and m['value'] == '06:30 - 08:30   20.5°C' and m['r3'] == 'Mon-Fri 2' and m['r4'] == 'Sat-Sun 1', m)

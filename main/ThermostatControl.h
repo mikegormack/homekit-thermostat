@@ -11,10 +11,12 @@
 #include <thermostat.h>
 
 #include "EventLog.h"
+#include "FanControl.h"
 
 // Runs the thermostat: samples the sensors, evaluates the schedule/override and reports changes.
 // The heating follows the primary sensor. If that has no reading the heating is off, even if the other
 // one works: the set point is meant for the sensor that was selected.
+// It also runs the fan, if there is one (see set_fan()), with the humidity of the ambient sensor.
 // Everything happens in one task; the web pages and the knob only queue requests to it, so they
 // never touch NVS or LVGL from their own (small-stack) contexts.
 class ThermostatControl
@@ -42,6 +44,7 @@ public:
         Reading            reading[NUM_SENSORS];
         float              humidity = 0;  // measured by the ambient sensor
         float              pressure = 0;
+        FanControl::Status fan      = {};
 
         const Reading &ambient() const { return reading[(int)Sensor::AMBIENT]; }
         const Reading &main() const { return reading[(int)primary]; }
@@ -53,6 +56,7 @@ public:
     ThermostatControl(Thermostat &th, EventLog &log);
 
     void   load();  // selected sensor, mode and frost protection; call once after nvs_flash_init()
+    void   set_fan(FanControl *fan) { m_fan = fan; }  // before start()
     void   start(bme280_handle_t ambient, floor_sensor_handle_t floor);  // null: there is no such sensor
     Status status() const;
 
@@ -86,6 +90,9 @@ public:
     // Does nothing while the mode is off.
     bool request_away(LogSrc src, bool on);
 
+    // The fan mode from HomeKit. false: not taken, the queue is full.
+    bool request_fan(LogSrc src, FanControl::Mode mode);
+
     // Requests are waiting: the status is from before them
     bool busy() const { return m_waiting > 0; }
 
@@ -97,10 +104,11 @@ public:
     void      request_primary(LogSrc src, Sensor sensor);
     void      request_mode(LogSrc src, Thermostat::Mode mode);
     void      request_frost(LogSrc src, bool on);
+    void      request_fan_mode(LogSrc src, FanControl::Mode mode);
     SaveState save_state() const { return m_save_state; }
 
 private:
-    enum class Cmd : uint8_t { OVERRIDE, CLEAR, REFRESH, WINDOW, TIMEZONE, PRIMARY, MODE, FROST, REMOTE, AWAY };
+    enum class Cmd : uint8_t { OVERRIDE, CLEAR, REFRESH, WINDOW, TIMEZONE, PRIMARY, MODE, FROST, REMOTE, AWAY, FAN, FAN_REMOTE };
     struct Request
     {
         Cmd                    cmd;
@@ -117,6 +125,7 @@ private:
     EventLog             &m_log;
     bme280_handle_t       m_ambient = nullptr;
     floor_sensor_handle_t m_floor   = nullptr;
+    FanControl           *m_fan     = nullptr;
     QueueHandle_t         m_queue;
     SemaphoreHandle_t     m_mutex;       // guards m_status
     SemaphoreHandle_t     m_save_mutex;  // one change of a stored setting, or of the override, at a time

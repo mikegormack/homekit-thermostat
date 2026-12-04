@@ -20,14 +20,14 @@ static lv_color_t fb[W * H];
 static lv_color_t dbuf[W * 20];
 static int        in_lvgl;      // set only while lv_timer_handler runs: LVGL calls outside it are the old bug
 int               n_start, n_retry, n_cancel, n_adjust, n_away, n_outside, n_resume, n_save, n_tz, n_flush;
-static float      adjust_sum, man_sp; static int man_min, n_man, n_stop, n_mode, n_frost, by_knob;
+static float      adjust_sum, man_sp; static int man_min, n_man, n_stop, n_mode, n_frost, n_fan, by_knob;
 static ui_homescreen_status_t hs = {.sensor_ok = true, .temperature = 21.4f, .alt_ok = true, .alt_temperature = 24.6f, .humidity_ok = true, .humidity = 44, .setpoint = 21, .time_valid = true, .schedule = true, .frost = true, .wifi_rssi = -50};
 static int   sens, n_sens, rd_ok[2] = {1, 1}; static float rd_t[2] = {20.4f, 24.6f};
 static time_t     now_s = 1796042640;  // Mon 30 Nov 2026 12:44 UTC
 time_t fake_time(time_t *t) { return now_s; }
 static wifi_prov_status_t st;
 static wifi_info_t        wi; static homekit_status_t hk = {.state = HOMEKIT_UNPAIRED}; static int n_open, n_remove; static uint8_t hkqr[qrcodegen_BUFFER_LEN_FOR_VERSION(3)];
-static ui_menu_status_t   ms = {.setpoint = 7, .away = true, .frost = true};
+static ui_menu_status_t   ms = {.setpoint = 7, .away = true, .frost = true, .fan_limit = 70, .fan_minutes = 30};
 static ui_menu_info_t     in = {"1.0.4-12-g31b14d5", "Nov 29 2026 22:41", "power on", 98765, 8100000};
 static ui_menu_window_t   win[2][2] = {{{true, 6, 30, 8, 30, 20.5f}, {true, 22, 0, 1, 0, 18}}, {{true, 8, 0, 23, 0, 21}, {false, 0, 0, 0, 0, 20}}};
 static const char *tzn[] = {"UTC", "London", "Paris", "Moscow", "Dubai", "India", "Bangkok", "Singapore", "Tokyo", "Sydney", "Auckland", "US Eastern", "US Central", "US Mountain", "US Pacific", "US Hawaii"};
@@ -59,10 +59,11 @@ static void m_start(float sp, int min) { outside(); n_man++; man_sp = sp; man_mi
 static void m_mode(int m) { extern int pend_kind_, pend_; outside(); if (m < 0 || m > 2) abort(); n_mode++; pend_kind_ = 4; pend_ = m; void mset(void); mset(); }
 static void m_frost(bool on) { extern int pend_kind_, pend_; outside(); n_frost++; pend_kind_ = 5; pend_ = on; void mset(void); mset(); }
 
+static void m_fan(int m) { extern int pend_kind_, pend_; outside(); if (m < 0 || m > 2) abort(); n_fan++; pend_kind_ = 6; pend_ = m; void mset(void); mset(); }
 static void m_status(ui_menu_status_t *o) { outside(); *o = ms; }
 static void m_stop(void) { outside(); n_stop++; ms.override_active = false; }
 static void m_getw(int d, int i, ui_menu_window_t *o) { outside(); if (d < 0 || d > 1 || i < 0 || i > 1) abort(); *o = win[d][i]; }
-static void apply(void) { if (pend_kind == 1) win[pend_d][pend_i] = pend_w; if (pend_kind == 2) tz = pend_tz; if (pend_kind == 3) sens = pend_tz; if (pend_kind == 4) { ms.mode = pend_tz; ms.override_active = false; } if (pend_kind == 5) ms.frost = pend_tz; pend_kind = 0; }
+static void apply(void) { if (pend_kind == 1) win[pend_d][pend_i] = pend_w; if (pend_kind == 2) tz = pend_tz; if (pend_kind == 3) sens = pend_tz; if (pend_kind == 4) { ms.mode = pend_tz; ms.override_active = false; } if (pend_kind == 5) ms.frost = pend_tz; if (pend_kind == 6) ms.fan_mode = pend_tz; pend_kind = 0; }
 int pend_kind_, pend_; void mset(void) { pend_kind = pend_kind_; pend_tz = pend_; if (save_mode) apply(); }
 static void m_savew(int d, int i, const ui_menu_window_t *w) { outside(); n_save++; pend_kind = 1; pend_d = d; pend_i = i; pend_w = *w; if (save_mode) apply(); }
 static int m_tzn(void) { outside(); return 16; }
@@ -104,8 +105,8 @@ static void shot(const char *fn)
 static void jstr(const char *s) { putchar('"'); for (; *s; s++) if (*s == '"' || *s == '\\') printf("\\%c", *s); else if ((unsigned char)*s < 32) printf("\\u%04x", *s); else putchar(*s); putchar('"'); }
 static void reply(void)
 {
-    printf("{\"screen\":%d,\"start\":%d,\"retry\":%d,\"cancel\":%d,\"adjust\":%d,\"sum\":%.1f,\"away\":%d,\"outside\":%d,\"open\":%d,\"remove\":%d,\"stop\":%d,\"man\":%d,\"msp\":%.2f,\"mmin\":%d,\"nmode\":%d,\"nfrost\":%d,\"mode\":%d,\"frost\":%d,\"save\":%d,\"tzset\":%d,\"tz\":%d,\"sens\":%d,\"nsens\":%d,\"flush\":%d,\"win\":[", HF_ui_screen_id, n_start, n_retry,
-           n_cancel, n_adjust, adjust_sum, n_away, n_outside, n_open, n_remove, n_stop, n_man, man_sp, man_min, n_mode, n_frost, ms.mode, ms.frost, n_save, n_tz, tz, sens, n_sens, n_flush);
+    printf("{\"screen\":%d,\"start\":%d,\"retry\":%d,\"cancel\":%d,\"adjust\":%d,\"sum\":%.1f,\"away\":%d,\"outside\":%d,\"open\":%d,\"remove\":%d,\"stop\":%d,\"man\":%d,\"msp\":%.2f,\"mmin\":%d,\"nmode\":%d,\"nfrost\":%d,\"nfan\":%d,\"fanm\":%d,\"mode\":%d,\"frost\":%d,\"save\":%d,\"tzset\":%d,\"tz\":%d,\"sens\":%d,\"nsens\":%d,\"flush\":%d,\"win\":[", HF_ui_screen_id, n_start, n_retry,
+           n_cancel, n_adjust, adjust_sum, n_away, n_outside, n_open, n_remove, n_stop, n_man, man_sp, man_min, n_mode, n_frost, n_fan, ms.fan_mode, ms.mode, ms.frost, n_save, n_tz, tz, sens, n_sens, n_flush);
     for (int i = 0; i < 4; i++) { ui_menu_window_t *w = &win[i / 2][i % 2]; printf("%s[%s,%d,%d,%d,%d,%.2f]", i ? "," : "", w->enabled ? "true" : "false", w->start_h, w->start_min, w->end_h, w->end_min, w->setpoint); }
     // visible labels of the screen that is showing, in creation order, with position and font height
     printf("],\"bright\":%d,\"nbright\":%d,\"trace\":[%s],\"labels\":[", bright, n_bright, trace); trace[0] = 0;
@@ -128,7 +129,7 @@ int main(void)
     lv_disp_drv_init(&dd); dd.hor_res = W; dd.ver_res = H; dd.draw_buf = &db; dd.flush_cb = flush;
     lv_disp_drv_register(&dd);
     static const ui_wifi_callbacks_t w = {f_start, f_retry, f_cancel, f_status};
-    static const ui_menu_callbacks_t mc = {m_status, m_start, m_stop, m_mode, m_frost, m_getw, m_savew, m_tzn, m_tzname, m_tzget, m_tzset, m_senget, m_senset, m_read, m_save, m_wifi, m_hk, m_open, m_remove, m_info};
+    static const ui_menu_callbacks_t mc = {m_status, m_start, m_stop, m_mode, m_frost, m_getw, m_savew, m_tzn, m_tzname, m_tzget, m_tzset, m_senget, m_senset, m_read, m_save, m_wifi, m_hk, m_open, m_remove, m_info, m_fan};
     hk_code("518-27-934");
     LVGL_button_event((void *)BUTTON_PRESS_UP);  // before ui_init: must not crash
     ui_homescreen_update(&hs);
@@ -154,6 +155,7 @@ int main(void)
         else if (!strcmp(a, "hknoqr")) hk.qr = NULL;
         else if (!strcmp(a, "mode")) ms.mode = atoi(b);
         else if (!strcmp(a, "frost")) ms.frost = atoi(b);
+        else if (!strcmp(a, "fan")) { int m, on; unsigned rem; sscanf(b, "%d %d %u %d %d", &m, &on, &rem, &ms.fan_limit, &ms.fan_minutes); ms.fan_mode = m; ms.fan_running = on; ms.fan_remaining_s = rem; }
         else if (!strcmp(a, "base")) { int aw; sscanf(b, "%f %d", &ms.setpoint, &aw); ms.away = aw; }
         else if (!strcmp(a, "win")) { int d, i, en; ui_menu_window_t *x; sscanf(b, "%d %d", &d, &i); x = &win[d][i]; sscanf(b, "%d %d %d %hhu %hhu %hhu %hhu %f", &d, &i, &en, &x->start_h, &x->start_min, &x->end_h, &x->end_min, &x->setpoint); x->enabled = en; }
         else if (!strcmp(a, "savemode")) { save_mode = atoi(b); if (save_mode == 1) apply(); if (save_mode == 2) pend_kind = 0; }
@@ -161,8 +163,8 @@ int main(void)
         else if (!strcmp(a, "now")) now_s = atoll(b);
         else if (!strcmp(a, "read")) { int i, ok; float t; sscanf(b, "%d %d %f", &i, &ok, &t); rd_ok[i] = ok; rd_t[i] = t; }
         else if (!strcmp(a, "hs")) {  // sensor temp humidity setpoint heating away override remaining time_valid rssi floor alt_ok alt humidity_ok
-            int s, h, w, o, v, fl = 0, ao = 1, ho = 1, sc = 1, of = 0, fr = 1; unsigned rem; hs.alt_temperature = 24.6f;
-            sscanf(b, "%d %f %f %f %d %d %d %u %d %d %d %d %f %d %d %d %d", &s, &hs.temperature, &hs.humidity, &hs.setpoint, &h, &w, &o, &rem, &v, &hs.wifi_rssi, &fl, &ao, &hs.alt_temperature, &ho, &sc, &of, &fr); hs.schedule = sc; hs.off = of; hs.frost = fr;
+            int s, h, w, o, v, fl = 0, ao = 1, ho = 1, sc = 1, of = 0, fr = 1, fn = 0; unsigned rem; hs.alt_temperature = 24.6f;
+            sscanf(b, "%d %f %f %f %d %d %d %u %d %d %d %d %f %d %d %d %d %d", &s, &hs.temperature, &hs.humidity, &hs.setpoint, &h, &w, &o, &rem, &v, &hs.wifi_rssi, &fl, &ao, &hs.alt_temperature, &ho, &sc, &of, &fr, &fn); hs.schedule = sc; hs.off = of; hs.frost = fr; hs.fan = fn;
             hs.primary_floor = fl; hs.alt_ok = ao; hs.humidity_ok = ho; hs.sensor_ok = s; hs.heating = h; hs.away = w; hs.override_active = o; hs.override_remaining_s = rem; hs.time_valid = v;
             ui_homescreen_update(&hs); run(60);
         }

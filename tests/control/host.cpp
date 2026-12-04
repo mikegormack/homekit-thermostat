@@ -11,12 +11,13 @@
 #include "HomeKit.h"
 #include "qrcodegen.h"
 #include "TrendLog.h"
+#include "FanControl.h"
 #include "flash.h"
 std::string hap_put(const char *), hap_get(), hap_info(); void hap_event(int, int); extern std::atomic<int> g_slow; static std::atomic<bool> g_wifi{false};
 
 static std::atomic<int64_t> g_adv{0}, g_clock{0};
 static std::atomic<bool>    g_fail{false};
-static std::atomic<float>   g_temp{18.5f}, g_floor{23.25f};
+static std::atomic<float>   g_temp{18.5f}, g_floor{23.25f}, g_hum{52};
 static std::atomic<int>     g_ffail{0}, g_reads{0};
 static auto                 t0 = std::chrono::steady_clock::now();
 static int64_t              real_us()
@@ -73,7 +74,7 @@ extern "C" esp_err_t bme280_read(bme280_handle_t, bme280_data_t *d)
     if (g_fail)
         return -1;
     d->temperature = g_temp;
-    d->humidity    = 52;
+    d->humidity    = g_hum;
     d->pressure    = 1013;
     return 0;
 }
@@ -125,6 +126,13 @@ int main()
     c.on_update = [](const ThermostatControl::Status &st) { if (g_hkstall == 1) { g_hkstall = 2; while (g_hkstall) std::this_thread::yield(); } hk.update(st); if (!g_seed) tr.update(st); if (g_stall == 1) { g_stall = 2; while (g_stall) std::this_thread::yield(); } };
     th.load();
     c.load();
+    if (getenv("FANMODE")) nvs_set_i32(0, "fan_mode", atoi(getenv("FANMODE")));
+    if (getenv("FANLIMIT")) nvs_set_i32(0, "fan_limit", atoi(getenv("FANLIMIT")));
+    if (getenv("FANMIN")) nvs_set_i32(0, "fan_min", atoi(getenv("FANMIN")));
+    static FanControl fan(log); fan.load(); c.set_fan(&fan);
+    static std::atomic<int> g_relay{0}, g_relays{0};  // the fan relay, and how often it was switched
+    fan.set_output([](bool on) { g_relay = on; g_relays++; });
+    s.fan_set = [](int mode, int limit, int minutes) { bool ok = true; if (limit) ok = fan.set_settings(LogSrc::WEB, limit, minutes); if (mode >= 0) ok = fan.set_mode(LogSrc::WEB, (FanControl::Mode)mode) && ok; c.request_refresh(); return ok; };
     static std::atomic<bool> g_rtc{false};
     s.status         = [] { return c.status(); };
     s.time_from_rtc  = [] { return (bool)g_rtc; };
@@ -225,6 +233,10 @@ int main()
         else if (M == "NVSFAIL") g_nvs_fail = atoi(u);
         else if (M == "MWIN") { int d, i, en, a, b, e, f; float sp; sscanf(u, "%d,%d,%d,%d,%d,%d,%d,%f", &d, &i, &en, &a, &b, &e, &f, &sp); Thermostat::TimeWindow w = {}; w.enabled = en; w.start_h = a; w.start_min = b; w.end_h = e; w.end_min = f; w.setpoint = sp; c.request_window(LogSrc::KNOB, d, i, w); }
         else if (M == "FTEMP") g_floor = strtof(u, 0);
+        else if (M == "HUM") g_hum = strtof(u, 0);
+        else if (M == "RELAY") out = std::to_string(g_relay.load()) + " " + std::to_string(g_relays.load());
+        else if (M == "MFAN") c.request_fan_mode(LogSrc::KNOB, (FanControl::Mode)atoi(u));
+        else if (M == "FANNVM") { int32_t a = -1, b = -1, d = -1; nvs_get_i32(0, "fan_mode", &a); nvs_get_i32(0, "fan_limit", &b); nvs_get_i32(0, "fan_min", &d); out = std::to_string(a) + " " + std::to_string(b) + " " + std::to_string(d); }
         else if (M == "FFAIL") { g_ffail = atoi(u); g_reads = 0; }
         else if (M == "MSENS") c.request_primary(LogSrc::KNOB, (ThermostatControl::Sensor)atoi(u));
         else if (M == "PRIM") { int32_t v = -1; nvs_get_i32(0, "primary", &v); auto st = c.status(); out = std::to_string((int)c.primary()) + " " + std::to_string(v) + " " + std::to_string((int)st.primary) + " " + std::to_string(st.main().ok) + std::to_string(st.other().ok); }

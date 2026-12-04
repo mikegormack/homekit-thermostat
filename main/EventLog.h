@@ -31,6 +31,10 @@ enum class LogEvt : uint8_t {
     SENSOR_SELECT  = 0x0E,  // primary sensor selected; value = ThermostatControl::Sensor
     MODE_SELECT    = 0x0F,  // value = Thermostat::Mode
     FROST_SELECT   = 0x10,  // frost protection while off; value = 0 or 1
+    FAN_ON         = 0x11,  // value = humidity, 0.1 %; NO_READING if there is none
+    FAN_OFF        = 0x12,  // the same
+    FAN_MODE       = 0x13,  // value = FanControl::Mode
+    FAN_SETTINGS   = 0x14,  // value = humidity limit (%) * 256 + run time (minutes)
 };
 
 class EventLog

@@ -28,6 +28,9 @@ void hap_add_accessory(hap_acc_t *) {}
 static FChar *mk(const char *t, char f, float v, float lo, float hi) { auto c = new FChar; c->type = t; c->fmt = f; c->lim = true; c->lo = lo; c->hi = hi; if (f == 'f') c->val.f = v; else c->val.u = (uint32_t)v; return c; }
 hap_serv_t *hap_serv_thermostat_create(uint8_t a, uint8_t b, float t, float g, uint8_t u) { auto s = new FServ; s->type = "4A"; s->chars = {mk("F", 'u', a, 0, 2), mk("33", 'u', b, 0, 3), mk("11", 'f', t, 0, 100), mk("35", 'f', g, 10, 38), mk("36", 'u', u, 0, 1)}; return (hap_serv_t *)s; }
 hap_serv_t *hap_serv_switch_create(bool on) { auto s = new FServ; s->type = "49"; auto c = mk("25", 'b', on, 0, 1); c->lim = false; s->chars = {c}; return (hap_serv_t *)s; }
+hap_serv_t *hap_serv_fan_v2_create(uint8_t a) { auto s = new FServ; s->type = "B7"; s->chars = {mk("B0", 'u', a, 0, 1)}; return (hap_serv_t *)s; }
+hap_char_t *hap_char_target_fan_state_create(uint8_t v) { return (hap_char_t *)mk("BF", 'u', v, 0, 1); }
+hap_char_t *hap_char_current_fan_state_create(uint8_t v) { return (hap_char_t *)mk("AF", 'u', v, 0, 2); }
 hap_char_t *hap_char_current_relative_humidity_create(float v) { return (hap_char_t *)mk("10", 'f', v, 0, 100); }
 hap_char_t *hap_char_name_create(char *n) { auto c = new FChar; c->type = std::string("23:") + n; c->fmt = 's'; return (hap_char_t *)c; }
 int hap_serv_add_char(hap_serv_t *s, hap_char_t *c) { if (!s || !c) return -1; S(s)->chars.push_back(C(c)); return 0; }
@@ -62,7 +65,7 @@ int mdns_hostname_set(const char *h) { g_host = h; return 0; }
 const esp_app_desc_t *esp_app_get_description() { static esp_app_desc_t d; snprintf(d.version, 32, "%s", getenv("VER") ? getenv("VER") : "ad6772a"); return &d; }
 int esp_read_mac(uint8_t *m, int) { const uint8_t x[] = {0x24, 0x6f, 0x28, 0xa1, 0xb2, 0xc3}; memcpy(m, x, 6); return 0; }
 uint32_t esp_random() { static int k = 0; static const char *e = getenv("RANDOM"); if (e) { const char *p = e; for (int i = 0; i < k && p; i++) { p = strchr(p, ','); if (p) p++; } k++; if (p && *p) return strtoul(p, 0, 10); } static uint32_t s = 12345; s = s * 1664525 + 1013904223; return s; }
-static const char *uuid(const std::string &n) { return n == "mode" ? "33" : n == "sp" ? "35" : n == "units" ? "36" : n == "away" ? "25" : n == "cur" ? "F" : n == "temp" ? "11" : n == "hum" ? "10" : "?"; }
+static const char *uuid(const std::string &n) { return n == "mode" ? "33" : n == "sp" ? "35" : n == "units" ? "36" : n == "away" ? "25" : n == "cur" ? "F" : n == "temp" ? "11" : n == "hum" ? "10" : n == "active" ? "B0" : n == "fanauto" ? "BF" : n == "fancur" ? "AF" : "?"; }
 // "mode=1,sp=22.5": like a PUT: checks the range, then one call per service with all of them
 std::string hap_put(const char *text)
 {

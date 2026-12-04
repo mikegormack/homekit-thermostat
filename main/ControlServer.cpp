@@ -48,7 +48,7 @@ static const char *CONTROL_HTML = R"html(<!DOCTYPE html>
     td, th { padding: 6px 10px 6px 0; text-align: left; }
     th     { font-weight: normal; color: #666; font-size: 0.9em; }
     td:first-child { white-space: nowrap; }
-    #msg, #omsg, #tzmsg, #psmsg, #mdmsg, #frmsg { font-size: 0.9em; }
+    #msg, #omsg, #tzmsg, #psmsg, #mdmsg, #frmsg, #fmmsg, #fsmsg { font-size: 0.9em; }
   </style>
 </head>
 <body>
@@ -87,6 +87,25 @@ static const char *CONTROL_HTML = R"html(<!DOCTYPE html>
   </div>
 
   <div class="card">
+    <h2>Fan</h2>
+    <div class="row"><span class="lbl">Fan</span><span id="fan" class="off">--</span></div>
+    <div class="row">
+      <label class="lbl" for="fm">Mode</label>
+      <select id="fm" onchange="saveFanMode()"></select>
+      <span id="fmmsg"></span>
+    </div>
+    <div class="row">
+      <span class="lbl">Auto</span>
+      when the humidity reaches <input type="number" id="flim" min="40" max="95" step="1"> %,
+      run for <input type="number" id="fmin" min="1" max="240" step="1"> min
+      <button onclick="saveFan()">Save</button>
+      <span id="fsmsg"></span>
+    </div>
+    <p class="note">In Auto the fan runs for that time and then stops, also if it is still humid. It starts again
+      once the humidity has fallen 5 % below the limit and risen to it again.</p>
+  </div>
+
+  <div class="card">
     <h2>Temporary Set Point</h2>
     <p class="note">Overrides the mode for a while, also if it is off, then goes back to it.</p>
     <div class="row">
@@ -122,6 +141,8 @@ static const char *CONTROL_HTML = R"html(<!DOCTYPE html>
     const DAYS = ['Mon–Fri', 'Sat–Sun'], WINDOWS = 2;
     const SENSORS = ['Ambient', 'Floor'];
     const MODES = ['Schedule', 'Away', 'Off'];
+    const FAN_MODES = ['Off', 'On', 'Auto'];
+    let fanLoaded = false;
     function $(id) { return document.getElementById(id); }
     function pad(n) { return String(n).padStart(2,'0'); }
 
@@ -161,6 +182,12 @@ static const char *CONTROL_HTML = R"html(<!DOCTYPE html>
         $('time').textContent = d.time ? d.time + (d.rtc ? ' (from the real-time clock, waiting for NTP)' : '')
           : 'not set yet (waiting for NTP' + (d.mode ? ')' : ', frost protection only)');
         $('oclr').disabled    = !d.override;
+        $('fan').textContent  = d.fan_on ? 'RUNNING' + (d.fan === 2 ? ' (' + fmtRemaining(d.fan_left) + ' remaining)' : '')
+          : d.fan !== 2 ? 'OFF' : d.fan_armed ? 'waiting for ' + d.fan_limit + '% humidity'
+          : 'waiting for the humidity to fall below ' + (d.fan_limit - 5) + '%';
+        $('fan').className    = d.fan_on ? 'on' : 'off';
+        if (document.activeElement !== $('fm')) $('fm').value = d.fan;
+        if (!fanLoaded) { $('flim').value = d.fan_limit; $('fmin').value = d.fan_min; fanLoaded = true; }
       }).catch(() => {});
     }
 
@@ -248,6 +275,19 @@ static const char *CONTROL_HTML = R"html(<!DOCTYPE html>
         .then(() => setTimeout(refreshStatus, 300));
     }
 
+    function saveFanMode() {
+      post('/api/fan', { mode: parseInt($('fm').value) })
+        .then(t => flash('fmmsg', t)).catch(e => flash('fmmsg', e.message))
+        .then(() => { $('fm').blur(); setTimeout(refreshStatus, 300); });
+    }
+
+    function saveFan() {
+      post('/api/fan', { limit: parseFloat($('flim').value), minutes: parseFloat($('fmin').value) })
+        .then(t => flash('fsmsg', t)).catch(e => flash('fsmsg', e.message))
+        .then(() => { fanLoaded = false; setTimeout(refreshStatus, 300); });
+    }
+
+    $('fm').innerHTML = FAN_MODES.map((n, i) => '<option value="' + i + '">' + n + '</option>').join('');
     $('md').innerHTML = MODES.map((n, i) => '<option value="' + i + '">' + n + '</option>').join('');
     $('psens').innerHTML = SENSORS.map((n, i) => '<option value="' + i + '">' + n + '</option>').join('');
     buildSchedule();
@@ -301,8 +341,10 @@ static const char *EVENTS_HTML = R"html(<!DOCTYPE html>
       1:'heat demand on', 2:'heat demand off', 3:'temporary set point', 4:'temporary set point cancelled',
       5:'temporary set point ended', 6:'home', 7:'away', 8:'schedule saved',
       9:'sensor fault, heating off', 10:'boot', 11:'crash', 12:'sensor ok',
-      13:'timezone changed', 14:'primary sensor selected', 15:'mode', 16:'frost protection'
+      13:'timezone changed', 14:'primary sensor selected', 15:'mode', 16:'frost protection',
+      17:'fan on', 18:'fan off', 19:'fan', 20:'fan settings'
     };
+    const FAN_MODES = { 0:'off', 1:'on', 2:'auto' };
     const SENSORS = { 0:'ambient', 1:'floor' };
     const MODES = { 0:'schedule', 1:'away', 2:'off' };
     const RST = { 1:'power on', 2:'reset pin', 3:'software', 4:'panic', 5:'interrupt watchdog',
@@ -332,6 +374,12 @@ static const char *EVENTS_HTML = R"html(<!DOCTYPE html>
         extra = ' ' + (MODES[e.val] || e.val);
       } else if (e.type === 16) {
         extra = e.val ? ' on' : ' off';
+      } else if (e.type === 17 || e.type === 18) {
+        if (e.val !== 32768) extra = ' (' + (e.val / 10).toFixed(0) + '% humidity)';
+      } else if (e.type === 19) {
+        extra = ' ' + (FAN_MODES[e.val] || e.val);
+      } else if (e.type === 20) {
+        extra = ' (' + (e.val >> 8) + '%, ' + (e.val & 255) + ' min)';
       } else if (e.type === 10 || e.type === 11) {
         extra = ' (' + (RST[e.val] || 'reason ' + e.val) + ')';
       }
@@ -462,6 +510,7 @@ void ControlServer::start(httpd_handle_t server)
         {"/api/sensor", HTTP_POST, sensor_post_handler, this},
         {"/api/mode", HTTP_POST, mode_post_handler, this},
         {"/api/frost", HTTP_POST, frost_post_handler, this},
+        {"/api/fan", HTTP_POST, fan_post_handler, this},
         {"/api/log", HTTP_GET, log_handler, this},
         {"/api/log/clear", HTTP_POST, log_clear_handler, this},
         {"/trends", HTTP_GET, trends_handler, this},
@@ -513,14 +562,16 @@ esp_err_t ControlServer::status_handler(httpd_req_t *req)
         strftime(when, sizeof(when), "\"%a %Y-%m-%d %H:%M\"", &t);
     }
 
-    char buf[416];
+    char buf[512];
     snprintf(buf, sizeof(buf),
              "{\"primary\":%d,\"temp\":%s,\"alt\":%s,%s,\"setpoint\":%.1f,\"heating\":%s,\"away\":%s,"
-             "\"override\":%s,\"remaining\":%lu,\"mode\":%d,\"off\":%s,\"frost\":%s,\"time\":%s,\"rtc\":%s}",
+             "\"override\":%s,\"remaining\":%lu,\"mode\":%d,\"off\":%s,\"frost\":%s,\"time\":%s,\"rtc\":%s,"
+             "\"fan\":%d,\"fan_on\":%s,\"fan_left\":%lu,\"fan_limit\":%d,\"fan_min\":%d,\"fan_armed\":%s}",
              (int)st.primary, temp, alt, air, st.th.setpoint, st.th.heating ? "true" : "false", st.th.away ? "true" : "false",
              st.th.override_active ? "true" : "false", (unsigned long)st.th.override_remaining_s,
              (int)st.th.mode, st.th.off ? "true" : "false", st.th.frost ? "true" : "false", when,
-             server_from_req(req)->time_from_rtc() ? "true" : "false");
+             server_from_req(req)->time_from_rtc() ? "true" : "false", (int)st.fan.mode, st.fan.running ? "true" : "false",
+             (unsigned long)st.fan.remaining_s, st.fan.limit, st.fan.minutes, st.fan.armed ? "true" : "false");
     return send_json(req, buf);
 }
 
@@ -703,6 +754,32 @@ esp_err_t ControlServer::frost_post_handler(httpd_req_t *req)
     if (!server_from_req(req)->frost_set(value))
     {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Frost protection set but could not be stored");
+        return ESP_FAIL;
+    }
+    return httpd_resp_sendstr(req, "Saved");
+}
+
+// {"mode": 0-2} and / or {"limit": %, "minutes": min}
+esp_err_t ControlServer::fan_post_handler(httpd_req_t *req)
+{
+    cJSON *root = recv_json(req);
+    if (!root)
+        return ESP_FAIL;
+
+    uint8_t    mode = 0, limit = 0, minutes = 0;
+    const bool has_mode = cJSON_HasObjectItem(root, "mode");
+    const bool has_set  = cJSON_HasObjectItem(root, "limit") || cJSON_HasObjectItem(root, "minutes");
+    bool       ok       = (has_mode || has_set) && (!has_mode || get_int(root, "mode", FanControl::NUM_MODES - 1, &mode));
+    if (ok && has_set)
+        ok = get_int(root, "limit", FanControl::MAX_LIMIT, &limit) &&
+             get_int(root, "minutes", FanControl::MAX_MINUTES, &minutes) && FanControl::valid_settings(limit, minutes);
+    cJSON_Delete(root);
+    if (!ok)
+        return bad_request(req, "Mode must be 0-2, the limit 40-95 % and the time 1-240 min");
+
+    if (!server_from_req(req)->fan_set(has_mode ? mode : -1, limit, minutes))
+    {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Fan set but could not be stored");
         return ESP_FAIL;
     }
     return httpd_resp_sendstr(req, "Saved");

@@ -23,6 +23,7 @@ typedef struct {
     bool     schedule;     /* the mode is to follow the schedule (when there is no override) */
     bool     off;          /* the thermostat is off */
     bool     frost;        /* setting: frost protection while off */
+    bool     fan;          /* the fan is running */
     int      wifi_rssi;    /* 0: not connected */
 } ui_homescreen_status_t;
 

@@ -8,7 +8,7 @@ extern "C" {
 extern const lv_font_t ui_font_digits;        /* 0-9 - */
 extern const lv_font_t ui_font_small_digits;  /* 0-9 . C ° */
 extern const lv_font_t ui_font_icons;         /* the large symbols below */
-extern const lv_font_t ui_font_sensors;       /* the two sensor symbols and the snowflake */
+extern const lv_font_t ui_font_sensors;       /* the two sensor symbols, the snowflake and the fan */
 extern const lv_font_t ui_font_menu;          /* the symbols of the settings menu: the selected one */
 extern const lv_font_t ui_font_menu_small;    /* and the others */
 
@@ -26,6 +26,7 @@ extern const lv_font_t ui_font_menu_small;    /* and the others */
 #define UI_ICON_FLOOR       "\xEE\x80\x89"
 
 #define UI_ICON_FROST       "\xEE\x80\x8B"
+#define UI_ICON_FAN         "\xEE\x80\x8C"
 #define UI_ICON_OFF         "\xEE\x80\x8A"  /* one of the large symbols */
 
 #define UI_ICON_MENU_MANUAL     "\xEE\x80\x90"
@@ -37,6 +38,7 @@ extern const lv_font_t ui_font_menu_small;    /* and the others */
 #define UI_ICON_MENU_HOMEKIT    "\xEE\x80\x96"
 #define UI_ICON_MENU_WIFI       "\xEE\x80\x97"
 #define UI_ICON_MENU_WIFI_SETUP "\xEE\x80\x98"
+#define UI_ICON_MENU_FAN        "\xEE\x80\x9A"
 #define UI_ICON_MENU_INFO       "\xEE\x80\x99"
 
 #ifdef __cplusplus

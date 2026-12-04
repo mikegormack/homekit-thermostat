@@ -47,7 +47,7 @@ def homekit():
     ck('not started without Wi-Fi', hc('HKSTAT') == "0 '' -" and hc('HKINFO').startswith('|'), hc('HKSTAT')); hc('HKSTART'); time.sleep(.4); ck('waits for Wi-Fi', hc('HKSTAT') == "0 '' -" and hc('HKINFO').startswith('|'), hc('HKINFO')); hc('HKOPEN'); hc('HKREMOVE')
     hc('WIFI', 1); time.sleep(.8); I = hc('HKINFO').split('|'); ck('starts with it, not paired', hc('HKSTAT').startswith("2 '") and I[0] == 'Thermostat' and I[1] == '246F28A1B2C3' and I[2] == '1.0.0' and I[3:6] == ['9', '2', '16'], (hc('HKSTAT'), I))
     ck('own network name', I[6] == 'thermostat-a1b2c3', I); code, sid = I[7], I[8]; ck('setup code', re.fullmatch(r'\d{3}-\d\d-\d{3}', code) and re.fullmatch('[0-9A-Z]{4}', sid) and hc('HKSTAT') == "2 '%s' 25" % code, (code, sid, hc('HKSTAT')))
-    ck('requests from before the start: nothing was reset', I[11] == '0' and I[9] == '0' and I[10] == '0', I); svc = I[12]; ck('services: thermostat first, with the right limits', svc.startswith('4A*(') and 'F[0..1]v0v1 ' in svc and '33[0..3]v0v1v3 ' in svc and '11[-20..60]' in svc and '35[5..35]' in svc and '36[0..0]' in svc and '10[0..100]' in svc and '23:Thermostat' in svc and ')49(25[' in svc and '23:Away' in svc, svc)
+    ck('requests from before the start: nothing was reset', I[11] == '0' and I[9] == '0' and I[10] == '0', I); svc = I[12]; ck('services: thermostat first, with the right limits', svc.startswith('4A*(') and 'F[0..1]v0v1 ' in svc and '33[0..3]v0v1v3 ' in svc and '11[-20..60]' in svc and '35[5..35]' in svc and '36[0..0]' in svc and '10[0..100]' in svc and '23:Thermostat' in svc and ')49(25[' in svc and '23:Away' in svc and ')B7(B0[0..1] BF[0..1] AF[0..2] 23:Fan' in svc, svc)
     # the QR code, read independently
     m = [[c == '1' for c in l] for l in hc('HKQR').split()]; N = len(m); fmt = 0
     for r, c in [(8, 0), (8, 1), (8, 2), (8, 3), (8, 4)]: fmt = fmt << 1 | m[r][c]
@@ -145,6 +145,18 @@ def homekit():
     for t_, m_ in (('away=1', 0), ('away=0', 1), ('sp=25', 1), ('mode=3,sp=25', 1), ('mode=1', 0), ('mode=3', 1), ('mode=0', 0)):
         h.post('/api/mode', dict(mode=1 if t_ == 'away=0' else 0)); time.sleep(.3); h.post('/api/log/clear'); hc('HKMODE', '%s;%d' % (t_, m_)); time.sleep(.3); st = S(); ck('mode %d on the web after %s: that came last' % (m_, t_), st['mode'] == m_ and not st['override'] and SP() == [20.5, 18, 21, 20] and [e for e in ev(9) if e[0] in (3, 8, 15)] == [(15, 0, m_)], (st, ev(9)))
     h.post('/api/mode', dict(mode=0)); time.sleep(.3)
+    # the fan
+    FV = lambda: (lambda v: (v['B0'], v['BF'], v['AF']))(val()); FS = lambda: S()['fan']; fan = lambda **o: (h.post('/api/fan', o), time.sleep(.3))
+    ck('fan: off, auto for later', FV() == (0, 1, 0) and FS() == 0, FV()); fan(mode=1); ck('fan: on: active, manual, blowing', FV() == (0 + 1, 0, 2), FV()); fan(mode=2); ck('fan: auto, dry: active, auto, idle', FV() == (1, 1, 1), FV())
+    hc('HUM', 75); time.sleep(.6); ck('fan: auto, humid: blowing', FV() == (1, 1, 2) and S()['fan_on'], FV()); hc('HUM', 52); fan(mode=0); ck('fan: off again: auto kept for later', FV() == (0, 1, 0), FV())
+    h.post('/api/log/clear'); r = put('active=1'); ck('fan: switched on: auto, as shown', FS() == 2 and 'ret=0,0' in r and ev(1) == [(19, 3, 2)], (FS(), r, ev())); put('active=0'); ck('fan: switched off', FS() == 0 and FV() == (0, 1, 0), (FS(), FV()))
+    r = put('fanauto=0'); ck('fan: manual while off: kept, nothing switched', FS() == 0 and FV() == (0, 0, 0) and 'ret=0,0' in r, (FS(), FV(), r)); time.sleep(.6); ck('fan: and stays', FV() == (0, 0, 0), FV()); put('active=1'); ck('fan: then on: manual', FS() == 1 and FV() == (1, 0, 2), (FS(), FV()))
+    put('fanauto=1'); ck('fan: auto while on', FS() == 2 and FV() == (1, 1, 1), (FS(), FV())); put('fanauto=0'); ck('fan: manual while on', FS() == 1 and FV() == (1, 0, 2), (FS(), FV()))
+    put('active=0,fanauto=1'); ck('fan: together: off, auto for later', FS() == 0 and FV() == (0, 1, 0), (FS(), FV())); put('fanauto=0,active=1'); ck('fan: together: on, manual', FS() == 1 and FV() == (1, 0, 2), (FS(), FV())); put('active=1,fanauto=1'); ck('fan: together: on, auto', FS() == 2, FS())
+    for t_ in ('active=2', 'fanauto=2', 'fancur=1', 'fancur=2'): b = (FS(), FV()); r = put(t_); ck('fan: rejected: ' + t_, ('range' in r or 'ret=-1' in r) and (FS(), FV()) == b, (r, FS(), FV()))
+    put('active=0'); r = hc('HKFLOOD', 'active=1'); time.sleep(.5); ck('fan: queue full: busy, not switched', 'ret=-1,-70403' in r and FS() == 0 and FV()[0] == 0, (r, FS(), FV()))
+    h.post('/api/log/clear'); hc('HKFLOOD', 'fanauto=0'); time.sleep(.5); ck('fan: queue full, only for later: nothing to switch, so kept', FV() == (0, 0, 0) and FS() == 0, FV()); put('fanauto=1')
+    ck('fan: every value was accepted by the SDK', all(json.loads(hc('HKGET'))[k][3] == 0 for k in ('B0', 'BF', 'AF')), hc('HKGET'))
     # pairing
     hc('HKOPEN'); time.sleep(.2); ck('opening the page: can be found again', hc('HKINFO').split('|')[10] == '1', hc('HKINFO')); hc('HKREMOVE'); time.sleep(.2); ck('nothing to remove', hc('HKINFO').split('|')[11] == '0' and hc('HKSTAT').startswith('2 '), hc('HKINFO'))
     hc('HKEV', '1,1'); ck('paired', hc('HKSTAT').startswith("3 '"), hc('HKSTAT')); hc('HKOPEN'); time.sleep(.2); ck('paired: stays closed', hc('HKINFO').split('|')[10] == '1', hc('HKINFO')); hc('HKEV', '3,1'); hc('HKEV', '1,2'); hc('HKEV', '2,1'); ck('one of two removed: still paired', hc('HKSTAT').startswith('3 '), hc('HKSTAT')); hc('HKEV', '2,0'); ck('the last one removed', hc('HKSTAT').startswith("2 '%s'" % code), hc('HKSTAT')); hc('HKEV', '1,1'); hc('HKREMOVE'); time.sleep(.2); ck('removed at the thermostat', hc('HKSTAT') == "4 '' -" and hc('HKINFO').split('|')[11] == '1', hc('HKSTAT')); hc('HKREMOVE'); time.sleep(.2); ck('only once', hc('HKINFO').split('|')[11] == '1', hc('HKINFO')); ck('the heating goes on', S()['mode'] == 0); h.p.kill()
@@ -160,7 +172,7 @@ def homekit():
         s_, I, x = run(RANDOM=rnd); ck('random %s' % rnd, (I[7] == want if want else I[7] not in ('123-45-678', '876-54-321')), I); x.p.kill()
     s_, I, x = run(RANDOM='518,0,9,10,35'); ck('setup id: every kind of character', I[7] == '000-00-518' and I[8] == '09AZ', I); x.p.kill()
     for v_, w in (('v1.4.2-12-g31b14d5', '1.4.2'), ('1.4', '1.4.0'), ('ad6772a', '1.0.0'), ('7a6b', '1.0.0'), ('2.10.3', '2.10.3'), ('', '1.0.0'), ('vx', '1.0.0')): s_, I, x = run(VER=v_); ck('version %r' % v_, I[2] == w, I[2]); x.p.kill()
-    for d_, w in (('1', '0'), ('0', '1'), ('2', '1')): s_, I, x = run(HKDB=d_); ck('services changed since %s: told once' % d_, I[9] == w, I[9]); x.p.kill()
+    for d_, w in (('2', '0'), ('1', '1'), ('0', '1'), ('3', '1')): s_, I, x = run(HKDB=d_); ck('services changed since %s: told once' % d_, I[9] == w, I[9]); x.p.kill()
     print('%d passed, %d failed' % tuple(n)); sys.exit(1 if n[1] else 0)
 
 def test():
@@ -312,6 +324,51 @@ def test():
     h.req('OOM', '1'); c = tr()[0]; h.req('OOM', '0'); ck('trends: no memory: an error, no crash', c == 500 and tr()[0] == 200, c)
     x = Host(NOTREND='1'); time.sleep(.4); b = json.loads(tr('', x)[2]); ck('trends: no partition: said so, the rest works', b['storage'] is False and x.get('/api/status')['mode'] == 0 and x.post('/api/trend/clear')[0] == 200, b); x.p.kill()
     src = {f: open(R + f, encoding='utf-8').read() for f in ('WebBase.cpp', 'SystemServer.cpp')}; room = int(re.search(r'max_uri_handlers\s*=\s*(\d+)', src['WebBase.cpp'])[1]); need = int(h.req('URIS', '0')[2]) + sum(len(re.findall(r'HTTP_(?:GET|POST)\s*,', s)) for s in src.values()); ck('the web server has room for all pages', 24 < need <= room, (need, room)); ck('trends: linked from the first page', 'href="/trends"' in src['WebBase.cpp'])
+    # the fan
+    F = lambda x=h: (lambda s: (s['fan'], s['fan_on'], s['fan_left'], s['fan_limit'], s['fan_min'], s['fan_armed']))(x.get('/api/status'))
+    relay = lambda x=h: tuple(int(v) for v in x.req('RELAY', '0')[2].split()); fnv = lambda: h.req('FANNVM', '0')[2].decode()
+    ev = lambda k=3: [(e['type'], e['src'], e['val']) for e in h.get('/api/log')[:k]]; fan = lambda **o: (h.post('/api/fan', o), time.sleep(.3))[0]
+    ck('fan: off at first, 70 % for 30 min', F() == (0, False, 0, 70, 30, True) and relay() == (0, 0) and fnv() == '-1 -1 -1', (F(), relay(), fnv()))
+    h.post('/api/log/clear'); c, t = fan(mode=1); ck('fan: on', (c, t) == (200, 'Saved') and F()[:3] == (1, True, 0) and relay() == (1, 1) and fnv() == '1 -1 -1', (c, t, F(), relay(), fnv()))
+    ck('fan: logged, with the humidity', ev(2) == [(17, 255, 520), (19, 0, 1)], ev())
+    h.ctl('ADV', 86400); ck('fan: on stays on', F()[:2] == (1, True) and relay() == (1, 1), (F(), relay()))
+    h.post('/api/log/clear'); fan(mode=0); ck('fan: off', F()[:2] == (0, False) and relay() == (0, 2) and ev(2) == [(18, 255, 520), (19, 0, 0)], (F(), relay(), ev()))
+    h.post('/api/log/clear'); c, t = fan(limit=60, minutes=10); ck('fan: settings', c == 200 and F()[3:5] == (60, 10) and fnv() == '0 60 10' and ev(1) == [(20, 0, 60 * 256 + 10)], (c, F(), fnv(), ev()))
+    h.post('/api/log/clear'); fan(limit=60, minutes=10); ck('fan: the same settings again: nothing logged', ev() == [], ev())
+    fan(mode=2); ck('fan: auto, not humid: waits', F() == (2, False, 0, 60, 10, True) and relay() == (0, 2), (F(), relay()))
+    h.ctl('HUM', 59.9); ck('fan: just below the limit: waits', not F()[1] and relay() == (0, 2), F())
+    h.post('/api/log/clear'); h.ctl('HUM', 60); f_ = F(); ck('fan: reaches the limit: runs for the time', f_[:2] == (2, True) and 590 <= f_[2] <= 600 and not f_[5] and relay() == (1, 3) and ev(1) == [(17, 255, 600)], (f_, relay(), ev()))
+    h.ctl('ADV', 300); f_ = F(); ck('fan: half way', f_[1] and 290 <= f_[2] <= 300, f_)
+    h.ctl('ADV', 302); ck('fan: the time is up: stops, though still humid', F()[:3] == (2, False, 0) and relay() == (0, 4), (F(), relay()))
+    h.ctl('ADV', 3600); h.ctl('HUM', 75); ck('fan: still humid, even more so: does not start again', not F()[1] and not F()[5] and relay() == (0, 4), (F(), relay()))
+    h.ctl('HUM', 55.1); ck('fan: not yet far enough below', not F()[5], F()); h.ctl('HUM', 61); ck('fan: so it does not start', not F()[1] and relay() == (0, 4), F())
+    h.ctl('HUM', 54.9); ck('fan: 5 % below: ready again', F()[5] and not F()[1], F()); h.ctl('HUM', 62); ck('fan: and starts again', F()[1] and relay() == (1, 5), (F(), relay()))
+    h.ctl('FAIL', 1); time.sleep(1); h.ctl('ADV', 120); f_ = F(); ck('fan: the sensor fails: the run goes on', f_[1] and 470 <= f_[2] <= 480 and h.get('/api/status')['hum'] is None, f_); h.ctl('ADV', 500); ck('fan: and ends', not F()[1] and relay() == (0, 6), F()); h.ctl('HUM', 40); h.ctl('ADV', 60); ck('fan: no reading: nothing changes', not F()[1] and not F()[5], F())
+    fan(limit=90, minutes=10); ck('fan: no reading, limit raised: the last reading does not count', not F()[5], F()); fan(limit=60, minutes=10); h.ctl('FAIL', 0); time.sleep(.5); h.ctl('HUM', 62)
+    ck('fan: reading back: it was dry, so it runs', F()[1], F())
+    fan(limit=90, minutes=10); ck('fan: limit raised during a run: runs to its end', F()[1] and F()[3] == 90, F()); fan(mode=0); ck('fan: off ends a run at once', not F()[1] and relay()[0] == 0, F())
+    fan(limit=60, minutes=1); fan(mode=2); ck('fan: auto while humid: runs at once', F()[1] and 50 <= F()[2] <= 60, F()); fan(mode=1); ck('fan: from auto to on: no time limit', F()[:3] == (1, True, 0), F()); h.ctl('ADV', 120); ck('fan: on', F()[1], F())
+    fan(mode=2); ck('fan: and back to auto: a new run', F()[1] and 50 <= F()[2] <= 60, F()); h.ctl('ADV', 61); ck('fan: of the new time', not F()[1], F())
+    h.post('/api/log/clear'); n_ = relay()[1]; fan(mode=2); fan(mode=2); ck('fan: auto again: nothing happens, nothing logged', not F()[1] and relay()[1] == n_ and ev() == [], (F(), relay(), ev()))
+    h.req('MSENS', '1'); time.sleep(.3); fan(mode=0, limit=60, minutes=10); h.ctl('HUM', 70); h.ctl('FAIL', 1); time.sleep(1.2); fan(mode=2); h.ctl('ADV', 60)
+    ck('fan: auto while the ambient sensor fails: waits for a reading, though the last one was humid', F()[:2] == (2, False) and h.get('/api/status')['temp'] is not None, F())
+    h.ctl('FAIL', 0); time.sleep(.5); ck('fan: and runs when there is one', F()[1], F()); fan(mode=0); h.req('MSENS', '0'); time.sleep(.3)
+    for o in (dict(mode=3), dict(mode=-1), dict(mode=1.5), dict(mode='1'), dict(limit=39, minutes=10), dict(limit=96, minutes=10), dict(limit=60, minutes=0), dict(limit=60, minutes=241), dict(limit=60),
+              dict(minutes=10), dict(limit=60.5, minutes=10), dict(mode=1, limit=20, minutes=10), dict(x=1)):
+        b = (F(), fnv()); c, t = h.post('/api/fan', o); time.sleep(.2); ck('fan: rejected: %s' % o, c == 400 and (F(), fnv()) == b, (c, t, F()))
+    c, t = h.post('/api/fan', raw=b'{}'); ck('fan: rejected: nothing', c == 400, (c, t)); c, t = h.post('/api/fan', raw=b'x'); ck('fan: rejected: not JSON', c == 400, (c, t))
+    c, t = fan(mode=1, limit=80, minutes=45); ck('fan: all at once', c == 200 and F()[:2] == (1, True) and F()[3:5] == (80, 45) and fnv() == '1 80 45', (c, F(), fnv()))
+    h.req('NVSFAIL', '1'); c, t = fan(mode=0); ck('fan: cannot be stored: said so, in use all the same', c == 500 and not F()[1], (c, t, F())); c, t = fan(limit=50, minutes=5); ck('fan: settings too', c == 500 and F()[3:5] == (50, 5), (c, F()))
+    h.req('MFAN', '1'); time.sleep(.3); ck('fan: from the knob, not stored', F()[1] and sv()[0] == '2', (F(), sv())); h.req('NVSFAIL', '0')
+    h.req('MFAN', '2'); time.sleep(.3); ck('fan: from the knob', F()[0] == 2 and sv()[0] == '1' and fnv().split()[0] == '2' and ev(1)[0][:2] in ((19, 1), (17, 255), (18, 255)), (F(), sv(), ev()))
+    h.req('MFAN', '3'); time.sleep(.3); ck('fan: from the knob, not a mode: ignored', F()[0] == 2 and fnv().split()[0] == '2', (F(), fnv()))
+    h.ctl('HUM', 52); fan(mode=0, limit=70, minutes=30)
+    for env, w in ((dict(FANMODE='1'), (1, True)), (dict(FANMODE='2', FANLIMIT='50'), (2, True)), (dict(FANMODE='7'), (0, False)), (dict(FANMODE='2', FANLIMIT='20'), (2, False))):
+        x = Host(**env); time.sleep(.6); f_ = F(x); ck('fan: stored %s' % env, f_[:2] == w and relay(x) == (int(w[1]), int(w[1])) and f_[3] in (50, 70), (f_, relay(x))); x.p.kill()
+    for m_ in ('0', '241'): x = Host(FANMIN=m_); time.sleep(.6); ck('fan: stored time %s: not used' % m_, F(x)[3:5] == (70, 30), F(x)); x.p.kill()
+    x = Host(NOBME='1', FANMODE='2', FANLIMIT='40'); time.sleep(.6); ck('fan: no ambient sensor: auto never runs', F(x)[:2] == (2, False) and relay(x) == (0, 0), F(x)); x.p.kill()
+    pg = h.req('GET', '/control')[2].decode(); ck('fan: on the control page', 'id="fm"' in pg and "FAN_MODES = ['Off', 'On', 'Auto']" in pg and "post('/api/fan'" in pg, '')
+    pg = h.req('GET', '/events')[2].decode(); ck('fan: events named', "17:'fan on', 18:'fan off', 19:'fan', 20:'fan settings'" in pg, '')
     f = h.req('FLOOD', '0')[2]; ck('menu: queue full counts as not saved', f == b'2', f); time.sleep(1); ck('menu: settles', sv().split()[1:] == ['10', '10'], sv())
     print('%d passed, %d failed' % tuple(n)); h.p.kill(); sys.exit(1 if n[1] else 0)
 

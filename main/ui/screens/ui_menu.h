@@ -29,6 +29,13 @@ typedef enum {
     UI_MODES
 } ui_mode_t;
 
+typedef enum {
+    UI_FAN_OFF = 0,
+    UI_FAN_ON,
+    UI_FAN_AUTO,
+    UI_FAN_MODES
+} ui_fan_mode_t;
+
 typedef struct {
     bool      override_active;
     uint32_t  override_remaining_s;
@@ -36,6 +43,11 @@ typedef struct {
     bool      away;
     ui_mode_t mode;   // applies when there is no override
     bool      frost;  // frost protection while off
+    ui_fan_mode_t fan_mode;
+    bool          fan_running;
+    uint32_t      fan_remaining_s;  // of an automatic run
+    int           fan_limit;        // % humidity at which an automatic run starts
+    int           fan_minutes;      // how long it runs
 } ui_menu_status_t;
 
 typedef struct {
@@ -88,6 +100,7 @@ typedef struct {
     void (*open_pairing)(void);    // the HomeKit page is shown: it can be paired now
     void (*remove_pairing)(void);  // restarts the thermostat
     void (*get_info)(ui_menu_info_t *out);
+    void (*set_fan)(int mode);  // ui_fan_mode_t
 } ui_menu_callbacks_t;
 
 void ui_menu_register_callbacks(const ui_menu_callbacks_t *cbs);

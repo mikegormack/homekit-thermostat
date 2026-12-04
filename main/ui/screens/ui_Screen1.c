@@ -17,7 +17,7 @@
  *           ██  ██   °C    (drop) 44%
  *           ██  ██         (other sensor) 24.6°
  *           ██  ██ . █     (Wi-Fi)
- *                          (snowflake)
+ *                          (snowflake) (fan)
  *           (primary sensor) Set 21.0°C
  *
  *          (flame)  (mode)  (source)
@@ -29,6 +29,7 @@
  * The large temperature is that of the primary sensor, which the heating follows.
  * sensor: thermometer = ambient, heat above a slab = floor
  * snowflake: frost protection is on (a setting), lit while it heats. Not shown if it is off.
+ * fan:    only while the fan runs
  * flame:  lit while the heating is on
  * mode:   house = home, walking person = away, power button = off
  * source: calendar = follows the schedule (dim: does not), hand = override
@@ -55,6 +56,7 @@
 #define COL_FAULT       0xFF4030
 #define COL_FROST       0x7FD8FF
 #define COL_FROST_IDLE  0x707070
+#define COL_FAN         0x4CD9C0
 
 /* The whole degrees end at X_INT (2 digits fit to the left of it), the rest starts after it */
 #define X_INT    236
@@ -90,6 +92,7 @@ static lv_obj_t *s_flame_inner;
 static lv_obj_t *s_mode;
 static lv_obj_t *s_source;
 static lv_obj_t *s_note;
+static lv_obj_t *s_fan;
 
 /* Setting the same text or colour again would still redraw it */
 static void set_text(lv_obj_t *lbl, const char *text)
@@ -221,7 +224,7 @@ static void show_note(void)
 
 void ui_homescreen_update(const ui_homescreen_status_t *st)
 {
-    if (!s_note) return;  /* the screen does not exist yet */
+    if (!s_fan) return;  /* the screen does not exist yet */
 
     s_status       = *st;
     s_status_known = true;
@@ -240,6 +243,7 @@ void ui_homescreen_update(const ui_homescreen_status_t *st)
 
     set_text(s_frost, st->frost ? UI_ICON_FROST : "");
     set_color(s_frost, st->off && st->heating ? COL_FROST : COL_FROST_IDLE);
+    set_text(s_fan, st->fan ? UI_ICON_FAN : "");
 
     set_color(s_flame_outer, st->heating ? COL_FLAME_OUTER : COL_OFF);
     set_color(s_flame_inner, st->heating ? COL_FLAME_INNER : 0x000000);
@@ -324,6 +328,7 @@ void ui_Screen1_screen_init(void)
     s_source      = label(icons, COL_SCHEDULE, LV_ALIGN_TOP_MID, ICON_GAP, ICON_Y, "");
 
     s_note = label(text, COL_DIM, LV_ALIGN_TOP_MID, 0, 390, "");
+    s_fan  = label(&ui_font_sensors, COL_FAN, LV_ALIGN_TOP_LEFT, X_TEXT, Y_FROST, "");  /* last: see the tests */
 
     /* Keeps the clock current */
     lv_timer_create(tick_cb, 1000, NULL);

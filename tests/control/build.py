@@ -5,7 +5,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import common
 import subprocess
 B = os.path.dirname(os.path.abspath(__file__)).replace('\\', '/'); O = common.out('control'); R = common.ROOT + '/'
-SOURCES = ['main/HomeKit.cpp', 'main/ThermostatControl.cpp', 'main/ControlServer.cpp', 'main/EventLog.cpp', 'main/TrendLog.cpp', 'main/TrendPage.cpp', 'main/Timezones.cpp', 'components/thermostat/thermostat.cpp']
+SOURCES = ['main/HomeKit.cpp', 'main/ThermostatControl.cpp', 'main/ControlServer.cpp', 'main/EventLog.cpp', 'main/TrendLog.cpp', 'main/FanControl.cpp', 'main/TrendPage.cpp', 'main/Timezones.cpp', 'components/thermostat/thermostat.cpp']
 
 
 def command(sources, exe, *flags):

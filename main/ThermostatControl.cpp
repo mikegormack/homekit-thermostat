@@ -111,6 +111,8 @@ ThermostatControl::Status ThermostatControl::status() const
     Status st = m_status;
     xSemaphoreGive(m_mutex);
     st.th = m_th.get_status();  // live, so the remaining override time counts down between samples
+    if (m_fan)
+        st.fan = m_fan->status();  // and the settings are the latest
     return st;
 }
 
@@ -167,6 +169,20 @@ void ThermostatControl::request_frost(LogSrc src, bool on)
     Request r = {Cmd::FROST, src};
     r.idx     = on;
     send_save(r);
+}
+
+void ThermostatControl::request_fan_mode(LogSrc src, FanControl::Mode mode)
+{
+    Request r = {Cmd::FAN, src};
+    r.idx     = (uint8_t)mode;
+    send_save(r);
+}
+
+bool ThermostatControl::request_fan(LogSrc src, FanControl::Mode mode)
+{
+    Request r = {Cmd::FAN_REMOTE, src};
+    r.idx     = (uint8_t)mode;
+    return send(r);
 }
 
 void ThermostatControl::request_override(LogSrc src, float setpoint, float hours)
@@ -300,6 +316,15 @@ void ThermostatControl::handle(const Request &r)
 
         case Cmd::AWAY:
             handle_away(r);
+            break;
+
+        case Cmd::FAN:
+            m_save_state = m_fan && m_fan->set_mode(r.src, (FanControl::Mode)r.idx) ? SaveState::OK : SaveState::FAILED;
+            break;
+
+        case Cmd::FAN_REMOTE:
+            if (m_fan)
+                m_fan->set_mode(r.src, (FanControl::Mode)r.idx);
             break;
     }
 }
@@ -450,6 +475,12 @@ void ThermostatControl::evaluate(Status &st)
     if (st.th.away != before.away && st.th.time_valid && before.time_valid && !st.th.override_active &&
         !before.override_active && st.th.mode == before.mode)
         m_log.add(LogSrc::SCHED, st.th.away ? LogEvt::MODE_AWAY : LogEvt::MODE_HOME);
+
+    if (m_fan)
+    {
+        m_fan->update(st.ambient().ok, st.humidity);
+        st.fan = m_fan->status();
+    }
 
     xSemaphoreTake(m_mutex, portMAX_DELAY);
     m_status = st;

@@ -44,6 +44,7 @@
 #include "SystemServer.h"
 #include "ThermostatControl.h"
 #include "TrendLog.h"
+#include "FanControl.h"
 #include "Timezones.h"
 #include "WebBase.h"
 #include "WebLog.h"
@@ -506,6 +507,7 @@ static void set_backlight_brightness(int percent)
 static EventLog          s_event_log;
 static Thermostat        s_thermostat;
 static ThermostatControl s_control(s_thermostat, s_event_log);
+static FanControl        s_fan(s_event_log);
 static HomeKit           s_homekit(s_control);
 static TrendLog          s_trend;
 static SystemClock       s_clock;
@@ -537,6 +539,7 @@ static void update_homescreen(const ThermostatControl::Status &st)
     home.schedule             = st.th.mode == Thermostat::Mode::SCHEDULE;
     home.off                  = st.th.off;
     home.frost                = st.th.frost;
+    home.fan                  = st.fan.running;
     home.wifi_rssi            = wifi.connected ? wifi.rssi : 0;
 
     if (!example_lvgl_lock(500))
@@ -552,12 +555,16 @@ static void log_boot(void)
     s_event_log.add(LogSrc::SYSTEM, crash ? LogEvt::CRASH : LogEvt::BOOT, (uint16_t)rr);
 }
 
+static void fan_relay(bool on);
+
 static void thermostat_start(void)
 {
     s_thermostat.set_heating_callback([](bool on) {
         // TODO: no heating output is defined for this hardware yet. Switch the relay/boiler here.
         ESP_LOGI(TAG, "Heat demand %s", on ? "on" : "off");
     });
+    s_fan.set_output(fan_relay);
+    s_control.set_fan(&s_fan);
 
     s_control.on_update = [](const ThermostatControl::Status &st) {
         update_homescreen(st);
@@ -591,6 +598,23 @@ static void relays_off(void)
     }
 }
 
+// The fan, from the control task. Held only while off, so that a restart cannot leave it latched on (see
+// relays_off()).
+static void fan_relay(bool on)
+{
+    const gpio_num_t pin = (gpio_num_t)RELAY2_GPIO;
+    if (on)
+    {
+        gpio_hold_dis(pin);
+        gpio_set_level(pin, 1);
+    }
+    else
+    {
+        gpio_set_level(pin, 0);
+        gpio_hold_en(pin);
+    }
+}
+
 static const char *restart_text(void)
 {
     switch (esp_reset_reason()) {
@@ -619,6 +643,8 @@ static void menu_init(void)
     static_assert(UI_MODE_SCHEDULE == (int)Thermostat::Mode::SCHEDULE && UI_MODE_AWAY == (int)Thermostat::Mode::AWAY &&
                   UI_MODE_OFF == (int)Thermostat::Mode::OFF);
     static_assert(UI_MENU_AWAY_SETPOINT == Thermostat::AWAY_SETPOINT);
+    static_assert(UI_FAN_MODES == FanControl::NUM_MODES && UI_FAN_OFF == (int)FanControl::Mode::OFF &&
+                  UI_FAN_ON == (int)FanControl::Mode::ON && UI_FAN_AUTO == (int)FanControl::Mode::AUTO);
     static_assert(UI_MENU_FROST_SETPOINT == Thermostat::FROST_SETPOINT);
 
     static const ui_menu_callbacks_t menu_cbs = {
@@ -631,6 +657,12 @@ static void menu_init(void)
                 out->away                 = st.away;
                 out->mode                 = (ui_mode_t)st.mode;
                 out->frost                = st.frost;
+                FanControl::Status fan    = s_fan.status();
+                out->fan_mode             = (ui_fan_mode_t)fan.mode;
+                out->fan_running          = fan.running;
+                out->fan_remaining_s      = fan.remaining_s;
+                out->fan_limit            = fan.limit;
+                out->fan_minutes          = fan.minutes;
             },
         .start_manual =
             [](float setpoint, int minutes) { s_control.request_override(LogSrc::KNOB, setpoint, minutes / 60.0f); },
@@ -691,6 +723,7 @@ static void menu_init(void)
                 out->uptime_s  = (uint32_t)(esp_timer_get_time() / 1000000);
                 out->heap_free = esp_get_free_heap_size();
             },
+        .set_fan = [](int mode) { s_control.request_fan_mode(LogSrc::KNOB, (FanControl::Mode)mode); },
     };
     ui_menu_register_callbacks(&menu_cbs);
 }
@@ -738,6 +771,15 @@ static void web_start(void)
     };
     s_control_server.frost_set = [](bool on) {
         bool saved = s_control.set_frost(LogSrc::WEB, on);
+        s_control.request_refresh();
+        return saved;
+    };
+    s_control_server.fan_set = [](int mode, int limit, int minutes) {
+        bool saved = true;
+        if (limit)
+            saved = s_fan.set_settings(LogSrc::WEB, limit, minutes);
+        if (mode >= 0)
+            saved = s_fan.set_mode(LogSrc::WEB, (FanControl::Mode)mode) && saved;
         s_control.request_refresh();
         return saved;
     };
@@ -1026,6 +1068,7 @@ extern "C" void app_main(void)
     timezone_init();
     s_thermostat.load();  // before the screens, which show and edit the schedule
     s_control.load();
+    s_fan.load();
     s_trend.load();
 
     bool net_ok = app_wifi_handler_init();

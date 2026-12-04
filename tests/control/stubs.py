@@ -160,9 +160,13 @@ F['hap_apple_chars.h'] = r'''#pragma once
 #define HAP_CHAR_UUID_TARGET_HEATING_COOLING_STATE "33"
 #define HAP_CHAR_UUID_TARGET_TEMPERATURE "35"
 #define HAP_CHAR_UUID_TEMPERATURE_DISPLAY_UNITS "36"
+#define HAP_CHAR_UUID_CURRENT_FAN_STATE "AF"
+#define HAP_CHAR_UUID_ACTIVE "B0"
+#define HAP_CHAR_UUID_TARGET_FAN_STATE "BF"
+hap_char_t *hap_char_target_fan_state_create(uint8_t); hap_char_t *hap_char_current_fan_state_create(uint8_t);
 hap_char_t *hap_char_current_relative_humidity_create(float); hap_char_t *hap_char_name_create(char *);
 '''
-F['hap_apple_servs.h'] = '#pragma once\n#include "hap.h"\nhap_serv_t *hap_serv_thermostat_create(uint8_t, uint8_t, float, float, uint8_t); hap_serv_t *hap_serv_switch_create(bool);\n'
+F['hap_apple_servs.h'] = '#pragma once\n#include "hap.h"\nhap_serv_t *hap_serv_thermostat_create(uint8_t, uint8_t, float, float, uint8_t); hap_serv_t *hap_serv_switch_create(bool); hap_serv_t *hap_serv_fan_v2_create(uint8_t);\n'
 F['mdns.h'] = '#pragma once\nint mdns_hostname_set(const char *);\n'
 F['esp_app_desc.h'] = '#pragma once\nstruct esp_app_desc_t { char version[32]; };\nconst esp_app_desc_t *esp_app_get_description();\n'
 F['esp_heap_caps.h'] = '#pragma once\n#define MALLOC_CAP_INTERNAL 1\ninline unsigned heap_caps_get_free_size(int) { return 1; }\ninline unsigned heap_caps_get_largest_free_block(int) { return 1; }\n'

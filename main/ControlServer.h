@@ -26,6 +26,8 @@ public:
     std::function<bool(int idx)>                     sensor_set;  // ThermostatControl::Sensor; false = not stored
     std::function<bool(Thermostat::Mode mode)>       mode_set;    // false = not stored
     std::function<bool(bool on)>                     frost_set;   // false = not stored
+    // mode: FanControl::Mode, or -1 = unchanged. limit (%) and minutes: 0 = unchanged. false = not stored
+    std::function<bool(int mode, int limit, int minutes)> fan_set;
     std::function<int(char *buf, int len)>           log_get;    // returns bytes written
     std::function<void()>                            log_clear;
     std::function<char *(int hours, size_t *len)>    trend_get;  // see TrendLog::json()
@@ -47,6 +49,7 @@ private:
     static esp_err_t sensor_post_handler(httpd_req_t *req);
     static esp_err_t mode_post_handler(httpd_req_t *req);
     static esp_err_t frost_post_handler(httpd_req_t *req);
+    static esp_err_t fan_post_handler(httpd_req_t *req);
     static esp_err_t log_handler(httpd_req_t *req);
     static esp_err_t log_clear_handler(httpd_req_t *req);
     static esp_err_t trends_handler(httpd_req_t *req);  // /trends page

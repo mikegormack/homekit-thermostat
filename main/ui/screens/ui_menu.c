@@ -79,6 +79,7 @@ typedef enum {
     PAGE_TIMEZONE,
     PAGE_SENSOR,
     PAGE_FROST,
+    PAGE_FAN,
     PAGE_HOMEKIT,
     PAGE_UNPAIR,  // confirm
     PAGE_WIFI,
@@ -94,6 +95,7 @@ enum {
     MAIN_TIMEZONE,
     MAIN_SENSOR,
     MAIN_FROST,
+    MAIN_FAN,
     MAIN_HOMEKIT,
     MAIN_WIFI,
     MAIN_SETUP,
@@ -110,12 +112,13 @@ typedef enum { EDIT_NONE, EDIT_FIRST, EDIT_SECOND } edit_t;  // second: the minu
 
 static const page_t s_parent[PAGE_COUNT] = {
     [PAGE_MAIN] = PAGE_MAIN, [PAGE_MANUAL] = PAGE_MAIN, [PAGE_MODE] = PAGE_MAIN, [PAGE_SCHEDULE] = PAGE_MAIN,
-    [PAGE_WINDOW] = PAGE_SCHEDULE, [PAGE_TIMEZONE] = PAGE_MAIN, [PAGE_SENSOR] = PAGE_MAIN, [PAGE_FROST] = PAGE_MAIN,
+    [PAGE_WINDOW] = PAGE_SCHEDULE, [PAGE_TIMEZONE] = PAGE_MAIN, [PAGE_SENSOR] = PAGE_MAIN, [PAGE_FROST] = PAGE_MAIN, [PAGE_FAN] = PAGE_MAIN,
     [PAGE_HOMEKIT] = PAGE_MAIN, [PAGE_UNPAIR] = PAGE_HOMEKIT, [PAGE_WIFI] = PAGE_MAIN, [PAGE_SETUP] = PAGE_MAIN, [PAGE_INFO] = PAGE_MAIN,
 };
 static const char *const s_days[UI_MENU_DAYS]  = {"Mon-Fri", "Sat-Sun"};
 static const char *const s_sensors[UI_SENSORS] = {"Ambient", "Floor"};
 static const char *const s_modes[UI_MODES]     = {"Schedule", "Away", "Off"};
+static const char *const s_fan_modes[UI_FAN_MODES] = {"Off", "On", "Auto"};
 
 // name: lighter, to be readable on black
 static const struct {
@@ -128,6 +131,7 @@ static const struct {
     [MAIN_TIMEZONE] = {UI_ICON_MENU_TIMEZONE, 0x2478E8, 0x6FB1FF},
     [MAIN_SENSOR]   = {UI_ICON_MENU_SENSOR, 0xE53935, 0xFF7B72},
     [MAIN_FROST]    = {UI_ICON_MENU_FROST, 0x2E9BD6, 0x8AD4FF},
+    [MAIN_FAN]      = {UI_ICON_MENU_FAN, 0x5A7684, 0xA9C4D1},
     [MAIN_HOMEKIT]  = {UI_ICON_MENU_HOMEKIT, 0xC28A00, 0xFFD24D},
     [MAIN_WIFI]     = {UI_ICON_MENU_WIFI, 0x1E9648, 0x5AD685},
     [MAIN_SETUP]    = {UI_ICON_MENU_WIFI_SETUP, 0x008FA0, 0x4DD0E1},
@@ -236,6 +240,12 @@ static ui_mode_t mode_now(void)
     return m < UI_MODES ? m : UI_MODE_SCHEDULE;
 }
 
+static ui_fan_mode_t fan_now(void)
+{
+    ui_fan_mode_t m = get_status().fan_mode;
+    return m < UI_FAN_MODES ? m : UI_FAN_OFF;
+}
+
 static bool same_window(const ui_menu_window_t *a, const ui_menu_window_t *b)
 {
     return a->enabled == b->enabled && a->start_h == b->start_h && a->start_min == b->start_min &&
@@ -264,6 +274,7 @@ static int row_count(void)
         case PAGE_MANUAL:   return get_status().override_active ? MAN_COUNT : MAN_STOP;
         case PAGE_MODE:     return UI_MODES;
         case PAGE_FROST:    return FROST_COUNT;
+        case PAGE_FAN:      return UI_FAN_MODES;
         case PAGE_SCHEDULE: return UI_MENU_DAYS * UI_MENU_WINDOWS;
         case PAGE_WINDOW:   return WIN_COUNT;
         case PAGE_TIMEZONE: return timezone_rows();
@@ -281,6 +292,7 @@ static void title_text(char *buf, size_t len)
         case PAGE_MANUAL:   snprintf(buf, len, "Manual"); break;
         case PAGE_MODE:     snprintf(buf, len, "Mode"); break;
         case PAGE_FROST:    snprintf(buf, len, "Frost protection"); break;
+        case PAGE_FAN:      snprintf(buf, len, "Fan"); break;
         case PAGE_SCHEDULE: snprintf(buf, len, "Schedule"); break;
         case PAGE_WINDOW:   snprintf(buf, len, "%s %d", s_days[s_day], s_idx + 1); break;
         case PAGE_TIMEZONE: snprintf(buf, len, "Timezone"); break;
@@ -319,13 +331,29 @@ static void manual_text(char *buf, size_t len, const ui_menu_status_t *st)
     snprintf(buf, len, "%.1f" DEG_C " for %s", st->setpoint, left);
 }
 
+// Below its name on the main page: "Auto, running 12 min"
+static void fan_text(char *buf, size_t len)
+{
+    ui_menu_status_t st = get_status();
+    ui_fan_mode_t    m  = fan_now();
+    if (m == UI_FAN_AUTO && st.fan_running) {
+        char left[32];
+        duration_text(left, sizeof(left), (unsigned)((st.fan_remaining_s + 59) / 60));
+        snprintf(buf, len, "Auto, running %s", left);
+    } else if (m == UI_FAN_AUTO) {
+        snprintf(buf, len, "Auto, above %d%%", st.fan_limit);
+    } else {
+        snprintf(buf, len, "%s", s_fan_modes[m]);
+    }
+}
+
 static void row_text(int i, char *buf, size_t len)
 {
     static const char *const main_rows[MAIN_COUNT] = {
         [MAIN_MANUAL] = "Manual",         [MAIN_MODE] = "Mode",              [MAIN_SCHEDULE] = "Schedule",
         [MAIN_TIMEZONE] = "Timezone",     [MAIN_SENSOR] = "Primary sensor",  [MAIN_FROST] = "Frost protection",
-        [MAIN_HOMEKIT] = "HomeKit",       [MAIN_WIFI] = "WiFi status",       [MAIN_SETUP] = "WiFi setup",
-        [MAIN_INFO] = "Info",
+        [MAIN_FAN] = "Fan",               [MAIN_HOMEKIT] = "HomeKit",        [MAIN_WIFI] = "WiFi status",
+        [MAIN_SETUP] = "WiFi setup",      [MAIN_INFO] = "Info",
     };
     edit_t edit = (i == s_sel[s_page]) ? s_edit : EDIT_NONE;
 
@@ -353,6 +381,9 @@ static void row_text(int i, char *buf, size_t len)
             break;
         case PAGE_FROST:
             snprintf(buf, len, "%s", i == FROST_ON ? "On" : "Off");
+            break;
+        case PAGE_FAN:
+            snprintf(buf, len, "%s", s_fan_modes[i]);
             break;
         case PAGE_SCHEDULE:
             snprintf(buf, len, "%s %d", s_days[i / UI_MENU_WINDOWS], i % UI_MENU_WINDOWS + 1);
@@ -412,6 +443,8 @@ static void value_text(char *buf, size_t len)
                 snprintf(buf, len, "%s", s_modes[mode_now()]);
             } else if (sel == MAIN_FROST) {
                 snprintf(buf, len, "%s", get_status().frost ? "On" : "Off");
+            } else if (sel == MAIN_FAN) {
+                fan_text(buf, len);
             } else if (sel == MAIN_SCHEDULE) {
                 int on = 0;
                 for (int d = 0; d < UI_MENU_DAYS; d++)
@@ -455,6 +488,15 @@ static void value_text(char *buf, size_t len)
                 snprintf(buf, len, "%sfrost protection %.1f" DEG_C, used, UI_MENU_FROST_SETPOINT);
             else
                 snprintf(buf, len, "%sno frost protection", used);
+            break;
+        }
+        case PAGE_FAN: {
+            ui_menu_status_t st   = get_status();
+            const char      *used = sel == (int)fan_now() ? "In use, " : "";
+            if (sel == UI_FAN_AUTO)
+                snprintf(buf, len, "%sabove %d%% for %d min", used, st.fan_limit, st.fan_minutes);
+            else
+                snprintf(buf, len, "%s%s", used, sel == UI_FAN_ON ? "runs all the time" : "never runs");
             break;
         }
         case PAGE_FROST: {
@@ -1120,6 +1162,9 @@ static void press_main(void)
         case MAIN_FROST:
             open_page(PAGE_FROST, get_status().frost ? FROST_ON : FROST_OFF);
             return;
+        case MAIN_FAN:
+            open_page(PAGE_FAN, fan_now());
+            return;
         case MAIN_SCHEDULE:
             open_page(PAGE_SCHEDULE, 0);
             return;
@@ -1206,6 +1251,14 @@ void ui_menu_press(void)
                 s_page = PAGE_MAIN;
             } else {
                 if (s_cbs.set_frost) s_cbs.set_frost(sel == FROST_ON);
+                save_started();
+            }
+            break;
+        case PAGE_FAN:
+            if (sel == (int)fan_now() && !s_not_stored) {
+                s_page = PAGE_MAIN;
+            } else {
+                if (s_cbs.set_fan) s_cbs.set_fan(sel);
                 save_started();
             }
             break;
